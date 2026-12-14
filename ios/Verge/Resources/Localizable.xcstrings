@@ -19,6 +19,28 @@
         }
       }
     },
+    "a11y.collapsed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Свёрнуто"
+          }
+        }
+      }
+    },
+    "a11y.expanded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Развёрнуто"
+          }
+        }
+      }
+    },
     "a11y.notSelected" : {
       "localizations" : {
         "ru" : {
@@ -1205,6 +1227,105 @@
         }
       }
     },
+    "programTest.entryDone" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ответы сохранены"
+          }
+        }
+      }
+    },
+    "programTest.entryDoneBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Программа начинается. Первый день уже ждёт вас."
+          }
+        }
+      }
+    },
+    "programTest.entryTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Входной тест"
+          }
+        }
+      }
+    },
+    "programTest.finalDone" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Программа завершена"
+          }
+        }
+      }
+    },
+    "programTest.finalDoneBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спасибо, что прошли этот путь. Ваши ответы сохранены."
+          }
+        }
+      }
+    },
+    "programTest.finalTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Финальный тест"
+          }
+        }
+      }
+    },
+    "programTest.note" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это самоотчёт об опыте, без оценок и выводов. Отвечайте как есть — любой вопрос можно пропустить."
+          }
+        }
+      }
+    },
+    "programTest.questionOf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вопрос %1$lld из %2$lld"
+          }
+        }
+      }
+    },
+    "programTest.submit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить ответы"
+          }
+        }
+      }
+    },
     "selfcheck.continueNext" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1281,6 +1402,28 @@
         }
       }
     },
+    "selfcheck.savedBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Следующая неделя уже открыта."
+          }
+        }
+      }
+    },
+    "selfcheck.savedTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ответы сохранены"
+          }
+        }
+      }
+    },
     "selfcheck.submit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1299,6 +1442,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Самопроверка"
+          }
+        }
+      }
+    },
+    "selfcheck.weekQuestionsNote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без оценок и выводов — ответы просто сохраняются. Любой вопрос можно пропустить."
+          }
+        }
+      }
+    },
+    "selfcheck.weekQuestionsTitle" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вопросы недели"
           }
         }
       }
@@ -1409,6 +1574,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Аудио"
+          }
+        }
+      }
+    },
+    "today.audio.pending" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запись этой практики пока готовится. Остальные шаги дня можно проходить как обычно."
+          }
+        }
+      }
+    },
+    "today.block" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Важно"
           }
         }
       }
@@ -1652,6 +1839,61 @@
         }
       }
     },
+    "today.programTestEntry" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перед началом — входной тест"
+          }
+        }
+      }
+    },
+    "today.programTestEntryBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Несколько вопросов о том, как вы сейчас. Без оценок и выводов: в конце программы вы ответите на те же вопросы и сможете сравнить."
+          }
+        }
+      }
+    },
+    "today.programTestFinal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Программа пройдена — финальный тест"
+          }
+        }
+      }
+    },
+    "today.programTestFinalBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Те же вопросы, что в начале. Можно посмотреть, что изменилось за шесть недель."
+          }
+        }
+      }
+    },
+    "today.programTestStart" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пройти тест"
+          }
+        }
+      }
+    },
     "today.quiz" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1749,6 +1991,17 @@
         }
       }
     },
+    "today.taskStep" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Шаг %lld."
+          }
+        }
+      }
+    },
     "today.text" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1756,6 +2009,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Текст"
+          }
+        }
+      }
+    },
+    "today.textContinues" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжаем вчерашнюю практику"
+          }
+        }
+      }
+    },
+    "today.textPartOf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Часть %1$lld из %2$lld"
+          }
+        }
+      }
+    },
+    "today.textPrevious" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вчерашняя часть"
           }
         }
       }
@@ -1822,6 +2108,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Новая неделя"
+          }
+        }
+      }
+    },
+    "today.weekQuestionsDueBody" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пять вопросов о том, как прошла неделя. Без оценок — ответы просто сохраняются."
+          }
+        }
+      }
+    },
+    "today.weekQuestionsStart" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ответить на вопросы недели"
           }
         }
       }

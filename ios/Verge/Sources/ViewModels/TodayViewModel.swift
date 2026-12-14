@@ -49,7 +49,13 @@ final class TodayViewModel: ObservableObject {
     var focusStep: DayStep? { steps.first { $0.kind == .focustask } }
     var audioStep: DayStep? { steps.first { $0.kind == .audio } }
     var textStep: DayStep? { steps.first { $0.kind == .text } }
-    var intentSteps: [DayStep] { steps.filter { $0.kind == .info } }
+    /// Вопросы настройки (v1, неделя 6) — `info` без роли блока.
+    var intentSteps: [DayStep] { steps.filter { $0.kind == .info && !$0.isBlock } }
+    /// Авторские блоки v2 в порядке шагов («Что будет на этой неделе», «После аудио»…).
+    var blockSteps: [DayStep] { steps.filter(\.isBlock) }
+
+    /// Программа схемы v2 (стандарт VERGE 2.0).
+    var isV2: Bool { (day?.schema ?? 1) >= 2 }
 
     // MARK: - Загрузка
 
@@ -156,7 +162,10 @@ final class TodayViewModel: ObservableObject {
                 taskStatus: taskStatus,
                 taskAnswer: taskAnswer.isEmpty ? nil : taskAnswer,
                 quizAnswer: quizAnswer,
-                reflection: reflections.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                // Все ответы по позициям, включая пустые: бэкенд сопоставляет ответ с вопросом
+                // по индексу и пустые сам пропускает. Фильтр здесь сдвигал ответ на второй
+                // вопрос под первый, если первый оставили пустым.
+                reflection: reflections)
             if result.alreadyClosed == true {
                 // день уже закрывали — не ошибка, просто обновляем экран
                 await performLoad()

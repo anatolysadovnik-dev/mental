@@ -117,8 +117,9 @@ struct PathView: View {
     }
 
     private func state(for week: Int, status: EnrollmentStatusResponse) -> WeekState {
-        if let zone = status.weeks.first(where: { $0.week == week })?.zone {
-            return .done(zone)
+        // неделя пройдена; у программ v2 зоны нет — тогда .done(nil)
+        if let passed = status.weeks.first(where: { $0.week == week }) {
+            return .done(passed.zone)
         }
         if status.status == .completed {
             return .done(nil)

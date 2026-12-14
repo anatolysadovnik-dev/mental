@@ -23,6 +23,7 @@ final class MockAPI: RidgeAPIProtocol, @unchecked Sendable {
     private(set) var lastSelfcheckAnswers: [Int: Int] = [:]
     private(set) var lastSelfcheckMorning: [Int: Int] = [:]
     private(set) var updateSettingsCallCount = 0
+    private(set) var lastCloseDayReflection: [String]?
 
     private func checkError() throws {
         if let errorToThrow { throw errorToThrow }
@@ -111,6 +112,7 @@ final class MockAPI: RidgeAPIProtocol, @unchecked Sendable {
                   quizAnswer: String?, reflection: [String]) async throws -> CloseDayResponse {
         try checkError()
         closeDayCallCount += 1
+        lastCloseDayReflection = reflection
         if let closeDayResult { return closeDayResult }
         return try MockAPI.decode(#"{"status":"active","week":1,"day":2}"#)
     }
@@ -128,6 +130,21 @@ final class MockAPI: RidgeAPIProtocol, @unchecked Sendable {
         lastSelfcheckAnswers = answers
         lastSelfcheckMorning = morning
         return try MockAPI.decode(#"{"zone":"GREEN","week":1,"user_text":"Неделя прошла ровно.","recommendation":"Продолжайте в том же темпе.","criticals":[]}"#)
+    }
+
+    // MARK: - Тест программы
+
+    private(set) var lastProgramTestAnswers: [String: Int]?
+
+    func programTest(eid: Int) async throws -> ProgramTest {
+        try checkError()
+        return try MockAPI.decode(MockAPI.programTestJSON)
+    }
+
+    func submitProgramTest(eid: Int, answers: [String: Int]) async throws -> ProgramTestSubmitResponse {
+        try checkError()
+        lastProgramTestAnswers = answers
+        return try MockAPI.decode(#"{"kind":"entry","saved":true,"next":{"status":"active","week":1,"day":1}}"#)
     }
 
     // MARK: - Путь
@@ -176,7 +193,8 @@ final class MockAPI: RidgeAPIProtocol, @unchecked Sendable {
     func resolveText(code: String, lang: String) async throws -> TextResolve {
         try checkError()
         return TextResolve(code: code, title: "Текстовая практика", language: lang,
-                           body: "Пример текста практики дня.", fallback: false)
+                           body: "Первая часть.\n\nВторая часть.", fallback: false,
+                           parts: ["Первая часть.", "Вторая часть."])
     }
 
     private(set) var logPracticeCallCount = 0
@@ -239,6 +257,26 @@ final class MockAPI: RidgeAPIProtocol, @unchecked Sendable {
      "answer_scale":[{"value":0,"text":"совсем не про меня"},{"value":1,"text":"редко бывает"},{"value":2,"text":"иногда бывает"},{"value":3,"text":"часто про меня"},{"value":4,"text":"почти всегда про меня"}],
      "start_button":"Начать",
      "questions":[{"n":1,"direction":"BOUND","text":"Мне трудно сказать «нет», даже когда я не хочу соглашаться."},{"n":2,"direction":"ANX","text":"Я часто ловлю себя на беспокойстве без явной причины."}]}
+    """#
+
+    /// Утро дня 2 программы v2: блок недели, задание из двух шагов, вторая часть практики.
+    static let morningDayV2JSON = #"""
+    {"status":"active","schema":2,"done_today":false,"session":"morning","week":1,"day":2,
+     "day_title":"Как у меня проявляется тревога","steps":[
+      {"kind":"info","role":"block","block_kind":"week_start","title":"Что будет на этой неделе","body":"Знакомимся с тревогой."},
+      {"kind":"focustask","role":"morning","focus":"Замечаем, что повторяется.","asks_status":false,
+       "task":{"text":null,"subtasks":["Вспомните два случая.","Сравните их."],
+               "steps":[{"title":"Вспомните два случая тревоги","text":"Для каждого коротко напишите."},
+                        {"title":null,"text":"Назовите одно сходство или различие."}]}},
+      {"kind":"text","code":"TEXT_ANX_W1_T1","title":"Как проявляется тревога","part":2,"parts_total":2,
+       "continues":false,"previous_part":1,"label":"Часть 2 из 2"}]}
+    """#
+
+    static let programTestJSON = #"""
+    {"kind":"entry","title":"Входной тест","intro":"Вспомните последние две недели.",
+     "scale":["Ни разу","Редко","Иногда","Часто","Очень часто"],
+     "questions":[{"id":"T1","text":"Вы чувствовали тревогу?"},{"id":"T2","text":"Вам было трудно расслабиться?"}],
+     "blocks":[{"kind":"safety","title":"Важное о безопасности","text":"Программа не заменяет помощь специалиста."}]}
     """#
 
     static let selfcheckJSON = #"""

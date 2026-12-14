@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Ridge
+@testable import Verge
 
 /// Тесты декодирования и логики ViewModel'ей.
 ///

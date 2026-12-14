@@ -3,6 +3,14 @@
 Модуль = 6 недель × 7 дней. День 7 → недельная самопроверка → следующая неделя.
 Ничего не блокирует переход (§10). Статусы enrollment:
   active | selfcheck_due | completed
+
+Программы схемы v2 (стандарт VERGE 2.0, content/SCHEMA-v2.md) идут по тем же статусам:
+  * перед неделей 1 — входной тест программы, после недели 6 — финальный (тот же).
+    Отдельного статуса нет: /today отдаёт `program_test_due` с `kind` entry|final,
+    пока нет ответа в program_test_results (entry — пока enrollment active, final —
+    вместо самопроверки недели 6);
+  * вопросы недели 1–5 — та же самопроверка (selfcheck_due), но без весов и зон:
+    ответы сохраняются как есть, никаких интерпретаций (стандарт §7).
 """
 from __future__ import annotations
 
@@ -12,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app import content_v2
 from app.services import scoring, i18n, clock
 
 
@@ -109,13 +118,43 @@ def get_markers(db: Session, enrollment: m.Enrollment, *,
             [_view(x) for x in markers if x.phase == "evening"])
 
 
+def is_v2(db: Session, enrollment: m.Enrollment) -> bool:
+    mod = db.get(m.Module, enrollment.module_code)
+    return bool(mod and mod.schema_version == content_v2.SCHEMA_VERSION)
+
+
+def _test_result(db: Session, enrollment: m.Enrollment, kind: str) -> m.ProgramTestResult | None:
+    return db.execute(
+        select(m.ProgramTestResult).where(m.ProgramTestResult.enrollment_id == enrollment.id,
+                                          m.ProgramTestResult.kind == kind)
+    ).scalar_one_or_none()
+
+
+def pending_program_test(db: Session, enrollment: m.Enrollment) -> str | None:
+    """v2: какой тест программы сейчас ждёт ответа — 'entry', 'final' или None."""
+    if not is_v2(db, enrollment):
+        return None
+    if enrollment.status == "active" and _test_result(db, enrollment, "entry") is None:
+        return "entry"
+    if (enrollment.status == "selfcheck_due" and enrollment.current_week == content_v2.WEEKS
+            and _test_result(db, enrollment, "final") is None):
+        return "final"
+    return None
+
+
 def get_today(db: Session, enrollment: m.Enrollment, *, today: _date | None = None) -> dict:
     # дата гейта — локальная дата ПОЛЬЗОВАТЕЛЯ, не серверного процесса (см. services/clock)
     today = today or clock.today_for(enrollment.user)
     if enrollment.status == "completed":
-        return {"status": "completed"}
+        mod = db.get(m.Module, enrollment.module_code)
+        return {"status": "completed", "schema": mod.schema_version if mod else 1}
+    pending = pending_program_test(db, enrollment)
+    if pending:
+        return {"status": "program_test_due", "kind": pending, "week": enrollment.current_week}
     if enrollment.status == "selfcheck_due":
-        return {"status": "selfcheck_due", "week": enrollment.current_week}
+        # schema — чтобы клиент подписал экран: v1 «самопроверка», v2 «вопросы недели»
+        return {"status": "selfcheck_due", "week": enrollment.current_week,
+                "schema": 2 if is_v2(db, enrollment) else 1}
 
     entry = _current_entry(db, enrollment)
     opened = entry is not None and entry.morning_done
@@ -143,7 +182,12 @@ def get_today(db: Session, enrollment: m.Enrollment, *, today: _date | None = No
     # (не фиксированный slot, как у аудио): каданс текста и аудио может не совпадать.
     day_text = next((t for t in texts if _day_in_range(day.day_n, t.day_range)), None)
 
+    v2 = week.module.schema_version == content_v2.SCHEMA_VERSION
+    extra = _v2_fields(db, week, day, day_text, language) if v2 else {}
+
     return {
+        "schema": week.module.schema_version,
+        **extra,
         "status": "active", "done_today": done_today, "session": session,
         "week": enrollment.current_week, "day": day.day_n, "day_title": day_view["title"],
         "week_intro": {"title": week_view["title"], "intro_screen": week_view["intro_screen"],
@@ -160,9 +204,50 @@ def get_today(db: Session, enrollment: m.Enrollment, *, today: _date | None = No
         # канал получает отдельным вызовом GET /audio/{code}/resolve?lang=… по требованию.
         "audio": {"code": day_audio.code, "title": day_audio.title}
                  if day_audio and day_audio.variants else None,
+        # v2: сценарий аудио есть, записи ещё нет (#35) — клиент сообщает об этом и пускает дальше
+        "audio_pending": {"title": day_audio.title}
+                         if v2 and day_audio and not day_audio.variants else None,
         # текстовая медитация — отдельным вызовом GET /text/{code}/resolve?lang=…
         "text": {"code": day_text.code, "title": day_text.title}
                 if day_text and day_text.variants else None,
+    }
+
+
+def _v2_fields(db: Session, week: m.ModuleWeek, day: m.ModuleDay,
+               day_text: m.TextAsset | None, language: str) -> dict:
+    """Поля дня, которых нет в v1: шаги задания, часть текстовой практики, доп. блоки.
+
+    Часть практики: у пары дней `parts` — по части на день («Часть 2 из 2») либо одна
+    часть на пару («делить нечего» → во второй день `continues`: «Продолжаем вчерашнюю
+    практику»). Клиент сам решает, как показать вчерашнюю часть (свёрнутой по умолчанию),
+    поэтому отдаём и её индекс.
+    """
+    text_part = None
+    if day_text is not None and day_text.variants:
+        by_lang = {v.language: v for v in day_text.variants}
+        variant = by_lang.get(language) or by_lang.get(i18n.DEFAULT_LANGUAGE) \
+            or next(iter(by_lang.values()))
+        parts = variant.parts or [variant.body]
+        days = content_v2.parse_day_range(day_text.day_range) or [day.day_n]
+        idx = days.index(day.day_n) if day.day_n in days else 0
+        split = len(parts) == len(days) and len(parts) > 1
+        text_part = {
+            "part": idx + 1 if split else 1,
+            "parts_total": len(parts),
+            "day_index": idx + 1, "days_total": len(days),
+            # одна часть на несколько дней: со второго дня — «продолжаем вчерашнюю»
+            "continues": (not split) and idx > 0,
+            "previous_part": idx if split and idx > 0 else None,
+        }
+    blocks = list(day.blocks or [])
+    if day.day_n == 1:
+        blocks = [b for b in (week.blocks or []) if b.get("at") == "week_start"] + blocks
+    if day.day_n == content_v2.DAYS:
+        blocks += [b for b in (week.blocks or []) if b.get("at") == "week_end"]
+    return {
+        "task_steps": day.task_steps or [],
+        "text_part": text_part,
+        "blocks": blocks,
     }
 
 
@@ -280,6 +365,8 @@ def open_day(db: Session, enrollment: m.Enrollment, *,
     """
     if enrollment.status != "active":
         raise ValueError(f"нельзя открыть день в статусе {enrollment.status}")
+    if pending_program_test(db, enrollment) == "entry":
+        raise ValueError("сначала входной тест программы")
     entry, w, d = _get_or_create_entry(db, enrollment)
     entry.morning_done = True
     entry.entry_date = entry_date or clock.today_for(enrollment.user)
@@ -293,6 +380,8 @@ def close_day(db: Session, enrollment: m.Enrollment, *, task_status=None, task_a
     → продвижение. Маркеры — раз в неделю, см. submit_selfcheck."""
     if enrollment.status != "active":
         raise ValueError(f"нельзя закрыть день в статусе {enrollment.status}")
+    if pending_program_test(db, enrollment) == "entry":
+        raise ValueError("сначала входной тест программы")
     # Защита от двойного вызова: close_day ПРОДВИГАЕТ день, поэтому повторный запрос
     # (двойной тап, ретрай на плохой сети) иначе промотал бы ДВА дня. Проверять
     # `entry.evening_done` текущего дня недостаточно: после продвижения текущим стал
@@ -366,6 +455,8 @@ def submit_selfcheck(db: Session, enrollment: m.Enrollment, answers: dict[int, i
     if enrollment.status != "selfcheck_due":
         raise ValueError(f"самопроверка недоступна в статусе {enrollment.status}")
     week_n = enrollment.current_week
+    if is_v2(db, enrollment):
+        return _submit_week_questions(db, enrollment, week_n, answers)
     if morning or evening:
         _save_week_markers(db, enrollment, week_n, morning, evening)
     result = scoring.score_week(db, enrollment, week_n, answers)
@@ -380,3 +471,80 @@ def submit_selfcheck(db: Session, enrollment: m.Enrollment, answers: dict[int, i
 
     result["next"] = {"status": enrollment.status, "week": enrollment.current_week}
     return result
+
+
+# ── v2: вопросы недели и тест программы ──────────────────────────────────────
+
+def _submit_week_questions(db: Session, enrollment: m.Enrollment, week_n: int,
+                           answers: dict[int, int]) -> dict:
+    """v2: 5 вопросов недели — сохранить ответы как есть и открыть следующую неделю.
+
+    Без баллов, зон и текстов-интерпретаций (стандарт VERGE 2.0 §7). Неделя 6 вопросов
+    не имеет: после неё — финальный тест программы (submit_program_test).
+    """
+    if week_n >= content_v2.WEEKS:
+        raise ValueError("после недели 6 — финальный тест программы, а не вопросы недели")
+    week = scoring._week(db, enrollment.module_code, week_n)
+    questions = {q.q_index: q for q in week.selfcheck}
+    clean: dict[str, int] = {}
+    for qi, oi in answers.items():
+        q = questions.get(int(qi))
+        if q is None:
+            raise ValueError(f"W{week_n}: нет вопроса {qi}")
+        if not (0 <= int(oi) < len(q.options)):
+            raise ValueError(f"W{week_n} Q{qi}: вариант {oi} вне диапазона")
+        clean[str(int(qi))] = int(oi)
+    db.add(m.SelfcheckResult(enrollment_id=enrollment.id, week_n=week_n, core_score=0,
+                             zone="NONE", triggered_criticals=[], flags={}, answers=clean))
+    enrollment.current_week = week_n + 1
+    enrollment.current_day = 1
+    enrollment.status = "active"
+    db.commit()
+    return {"zone": None, "user_text": "", "recommendation": "", "critical_texts": [],
+            "blocks_progression": False, "saved": True,
+            "next": {"status": enrollment.status, "week": enrollment.current_week}}
+
+
+def get_program_test(db: Session, enrollment: m.Enrollment) -> dict:
+    """v2: тест программы, который сейчас ждёт ответа, + блоки «до старта»/«после финиша»."""
+    kind = pending_program_test(db, enrollment)
+    if kind is None:
+        raise ValueError("тест программы сейчас не ожидается")
+    mod = db.get(m.Module, enrollment.module_code)
+    pt = mod.program_test or {}
+    at = "before_start" if kind == "entry" else "after_finish"
+    return {
+        "kind": kind, "title": pt.get("title"), "intro": pt.get("intro"),
+        "scale": pt.get("scale") or [],
+        "questions": pt.get("questions") or [],
+        "blocks": [b for b in (mod.blocks or []) if b.get("at") == at],
+    }
+
+
+def submit_program_test(db: Session, enrollment: m.Enrollment, answers: dict[str, int]) -> dict:
+    """v2: сохранить ответы входного/финального теста. Пропущенные вопросы допустимы —
+    человек может не отвечать (стандарт §6: без принуждения); результат не интерпретируется.
+
+    entry → программа начинается (неделя 1, день 1); final → программа завершена.
+    """
+    kind = pending_program_test(db, enrollment)
+    if kind is None:
+        raise ValueError("тест программы сейчас не ожидается")
+    mod = db.get(m.Module, enrollment.module_code)
+    pt = mod.program_test or {}
+    ids = {q["id"] for q in pt.get("questions") or []}
+    n_options = len(pt.get("scale") or [])
+    clean: dict[str, int] = {}
+    for qid, oi in (answers or {}).items():
+        if qid not in ids:
+            raise ValueError(f"нет вопроса {qid}")
+        if not (0 <= int(oi) < n_options):
+            raise ValueError(f"{qid}: вариант {oi} вне диапазона")
+        clean[qid] = int(oi)
+    db.add(m.ProgramTestResult(enrollment_id=enrollment.id, kind=kind, answers=clean))
+    if kind == "final":
+        enrollment.status = "completed"
+    db.commit()
+    return {"kind": kind, "saved": True,
+            "next": {"status": enrollment.status, "week": enrollment.current_week,
+                     "day": enrollment.current_day}}

@@ -30,6 +30,20 @@ class Module(Base):
     final_product_kind: Mapped[str] = mapped_column(String(32))              # protocol|map|...
     postmodule_kind: Mapped[str] = mapped_column(String(16))                 # test|flags|none
     passport: Mapped[dict] = mapped_column(JSON)
+    # схема контента: 1 — исходный формат (квиз, 3 рефлексии, самопроверка с зонами, маркеры),
+    # 2 — стандарт VERGE 2.0 (задание из шагов, 2 рефлексии, 5 вопросов недели, тест программы).
+    # Формат v2 описан в content/SCHEMA-v2.md.
+    schema_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    source: Mapped[dict | None] = mapped_column(JSON, nullable=True)          # v2: {file, sha256, release}
+    program_test: Mapped[dict | None] = mapped_column(JSON, nullable=True)    # v2: входной = финальный тест
+    blocks: Mapped[list | None] = mapped_column(JSON, nullable=True)          # v2: доп. блоки программы
+    # Версии одной программы (#35): code — внутренний id записи (ANX_V1, ANX), program_code —
+    # канонический код из content/programs.yaml, который видят клиенты. Запись, на которой
+    # начато прохождение, не заменяется: новая версия контента — отдельная запись.
+    program_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # отдаётся ли эта запись новым записям на программу и показывается ли в каталоге (ровно одна
+    # на программу; выставляет загрузчик по реестру, см. app/programs.py)
+    serves_new: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
     weeks: Mapped[list["ModuleWeek"]] = relationship(back_populates="module", cascade="all, delete-orphan")
     markers: Mapped[list["Marker"]] = relationship(cascade="all, delete-orphan")
@@ -65,6 +79,7 @@ class ModuleWeek(Base):
     result: Mapped[str] = mapped_column(Text)
     key_themes: Mapped[list] = mapped_column(JSON, default=list)
     intent_questions: Mapped[list] = mapped_column(JSON, default=list)       # W6-спец
+    blocks: Mapped[list | None] = mapped_column(JSON, nullable=True)          # v2: доп. блоки недели
 
     module: Mapped["Module"] = relationship(back_populates="weeks")
     days: Mapped[list["ModuleDay"]] = relationship(cascade="all, delete-orphan")
@@ -99,7 +114,9 @@ class ModuleDay(Base):
     task_text: Mapped[str] = mapped_column(Text)                             # §8.2 (практика)
     task_subtasks: Mapped[list] = mapped_column(JSON, default=list)
     quiz: Mapped[dict] = mapped_column(JSON)                                 # §8.5 {kind,question,options,...}
-    reflection: Mapped[list] = mapped_column(JSON, default=list)             # §8.6 (3 вопроса)
+    reflection: Mapped[list] = mapped_column(JSON, default=list)             # §8.6 (v1: 3 вопроса, v2: 2)
+    task_steps: Mapped[list | None] = mapped_column(JSON, nullable=True)      # v2: [{title, text}] × 2
+    blocks: Mapped[list | None] = mapped_column(JSON, nullable=True)          # v2: доп. блоки дня
 
 
 class ModuleDayTranslation(Base):
@@ -153,6 +170,8 @@ class AudioAsset(Base):
     day_range: Mapped[str] = mapped_column(String(16))
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     theme: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # v2: авторский сценарий для записи (с ремарками [пауза N сек]) — пользователю не показывается
+    script: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     variants: Mapped[list["AudioVariant"]] = relationship(cascade="all, delete-orphan",
                                                           back_populates="audio_asset")
@@ -212,6 +231,9 @@ class TextVariant(Base):
     text_asset_id: Mapped[int] = mapped_column(ForeignKey("text_assets.id"))
     language: Mapped[str] = mapped_column(String(8))                          # ru|en|uk…
     body: Mapped[str] = mapped_column(Text)
+    # v2: текст по дням диапазона day_range (["часть дня 1", "часть дня 2"]); body = части целиком.
+    # Одна часть на диапазон из двух дней — «делить нечего», второй день продолжает ту же практику.
+    parts: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     text_asset: Mapped["TextAsset"] = relationship(back_populates="variants")
 
@@ -222,7 +244,7 @@ class SelfcheckQuestion(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     week_id: Mapped[int] = mapped_column(ForeignKey("module_weeks.id"))
     q_index: Mapped[int] = mapped_column(Integer)                            # 1..10
-    kind: Mapped[str] = mapped_column(String(8))                             # core|flag
+    kind: Mapped[str] = mapped_column(String(8))                             # core|flag (v1) | survey (v2)
     tag: Mapped[str | None] = mapped_column(String(16), nullable=True)       # ANX|SELF|... для flag
     question: Mapped[str] = mapped_column(Text)
     options: Mapped[list] = mapped_column(JSON)                              # [{text, weight|flag_weight, critical?}]
@@ -511,6 +533,23 @@ class SelfcheckResult(Base):
     zone: Mapped[str] = mapped_column(String(8))
     triggered_criticals: Mapped[list] = mapped_column(JSON, default=list)
     flags: Mapped[dict] = mapped_column(JSON, default=dict)                  # {tag: weight}
+    answers: Mapped[dict | None] = mapped_column(JSON, nullable=True)        # {q_index: вариант} — v2 хранит ответы
+
+
+class ProgramTestResult(Base):
+    """v2: ответы на тест программы — входной (перед неделей 1) и финальный (после недели 6).
+
+    Тексты вопросов одинаковы (Module.program_test), поэтому результат — только ответы по id
+    вопроса. Никаких баллов и интерпретаций: стандарт VERGE 2.0 §7 запрещает автоматические
+    выводы, а в дневник тесты не попадают.
+    """
+    __tablename__ = "program_test_results"
+    __table_args__ = (UniqueConstraint("enrollment_id", "kind"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enrollment_id: Mapped[int] = mapped_column(ForeignKey("enrollments.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(8))                             # entry|final
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)                # {question_id: индекс варианта}
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class FlagAccumulator(Base):

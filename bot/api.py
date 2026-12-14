@@ -124,6 +124,13 @@ class API:
     async def complete_day(self, eid: int, **payload) -> dict:
         return await self._post(f"/api/v1/enrollments/{eid}/complete-day", payload)
 
+    async def program_test(self, eid: int) -> dict:
+        """v2: входной/финальный тест программы (kind, scale, questions, blocks)."""
+        return await self._get(f"/api/v1/enrollments/{eid}/program-test")
+
+    async def submit_program_test(self, eid: int, answers: dict[str, int]) -> dict:
+        return await self._post(f"/api/v1/enrollments/{eid}/program-test", {"answers": answers})
+
     async def selfcheck_questions(self, eid: int) -> dict:
         return await self._get(f"/api/v1/enrollments/{eid}/selfcheck-questions")
 

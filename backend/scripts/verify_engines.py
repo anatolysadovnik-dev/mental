@@ -59,14 +59,14 @@ def main():
     ok.append(f"intake: soft при низких баллах ✓; tie-break при равных → {r3['leading']} (BURN) ✓")
 
     # ── 2. DAY-PROGRESSION: полный проход BOUND (6 недель) с GREEN ──
-    e = progression.enroll(db, UID, "BOUND")
+    e = progression.enroll(db, UID, "BOUND_V1")
     today = progression.get_today(db, e)
     assert today["status"] == "active" and today["week"] == 1 and today["day"] == 1
     # маркеры — недельные: в дневной выдаче их нет, они приходят к самопроверке
     assert "morning_markers" not in today and "evening_markers" not in today
     mk_morning, mk_evening = progression.get_markers(db, e)
     assert len(mk_morning) == 5 and len(mk_evening) == 5
-    assert today["audio"]["code"] == "AUDIO_BOUND_W1_A1"
+    assert today["audio"]["code"] == "AUDIO_BOUND_V1_W1_A1"
 
     week_zones = []
     for wk in range(1, 7):
@@ -75,7 +75,7 @@ def main():
                                           quiz_answer="да", reflection=["a", "b", "c"])
         assert st["status"] == "selfcheck_due", (wk, st)
         res = progression.submit_selfcheck(
-            db, e, best_answers(db, "BOUND", wk),
+            db, e, best_answers(db, "BOUND_V1", wk),
             morning={str(x["idx"]): 0 for x in mk_morning},
             evening={str(x["idx"]): 0 for x in mk_evening})
         week_zones.append(res["zone"])
@@ -92,21 +92,21 @@ def main():
 
     # ── 3. SCORING: RED-зона на худших ответах (свежий проход BOUND W1) ──
     cleanup(db, UID)
-    e = progression.enroll(db, UID, "BOUND")
+    e = progression.enroll(db, UID, "BOUND_V1")
     for d in range(1, 8):
         progression.complete_day(db, e, task_status="NOT_DONE")
-    red = progression.submit_selfcheck(db, e, best_answers(db, "BOUND", 1, worst=True))
+    red = progression.submit_selfcheck(db, e, best_answers(db, "BOUND_V1", 1, worst=True))
     assert red["zone"] == "RED", red["zone"]
     assert red["core_score"] == 0
     ok.append(f"scoring: худшие ответы BOUND W1 → зона {red['zone']}(0) ✓")
 
     # ── 3b. CRITICAL-LOGIC по refs: REAL W1 (нормализовано) ──
-    er = progression.enroll(db, UID, "REAL")
-    w1 = db.execute(select(m.ModuleWeek).where(m.ModuleWeek.module_code == "REAL",
+    er = progression.enroll(db, UID, "REAL_V1")
+    w1 = db.execute(select(m.ModuleWeek).where(m.ModuleWeek.module_code == "REAL_V1",
                                                m.ModuleWeek.n == 1)).scalar_one()
     ctr = db.execute(select(m.CriticalTrigger).where(m.CriticalTrigger.week_id == w1.id)).scalar_one()
     assert ctr.refs, "REAL W1 critical.refs пусты — нормализация не применилась"
-    base = best_answers(db, "REAL", 1)                 # лучшие ответы — critical не должен сработать
+    base = best_answers(db, "REAL_V1", 1)                 # лучшие ответы — critical не должен сработать
     no = scoring.score_week(db, er, 1, base, persist=False)
     assert len(no["critical_texts"]) == 0, "critical не должен срабатывать на лучших ответах REAL"
     ref = ctr.refs[0]
@@ -116,12 +116,12 @@ def main():
     ok.append(f"critical-logic (refs): REAL W1 refs={len(ctr.refs)} → срабатывает по критичному варианту, молчит без него ✓")
 
     # ── 3c. CRITICAL-LOGIC по refs: BOUND W1 (нормализовано) ──
-    eb = progression.enroll(db, UID, "BOUND")
-    wb = db.execute(select(m.ModuleWeek).where(m.ModuleWeek.module_code == "BOUND",
+    eb = progression.enroll(db, UID, "BOUND_V1")
+    wb = db.execute(select(m.ModuleWeek).where(m.ModuleWeek.module_code == "BOUND_V1",
                                                m.ModuleWeek.n == 1)).scalar_one()
     ctb = db.execute(select(m.CriticalTrigger).where(m.CriticalTrigger.week_id == wb.id)).scalar_one()
     assert ctb.refs, "BOUND W1 critical.refs пусты — нормализация не применилась"
-    base = best_answers(db, "BOUND", 1, worst=True)      # худшие — critical НЕ должен сработать
+    base = best_answers(db, "BOUND_V1", 1, worst=True)      # худшие — critical НЕ должен сработать
     no = scoring.score_week(db, eb, 1, base, persist=False)
     assert len(no["critical_texts"]) == 0, "critical не должен срабатывать на нейтральных worst-flag"
     ref = ctb.refs[0]
@@ -132,11 +132,11 @@ def main():
 
     # ── 4. ПОСТМОДУЛЬ flags (BOUND): накопить флаги, получить фокусы ──
     cleanup(db, UID)
-    e = progression.enroll(db, UID, "BOUND")
+    e = progression.enroll(db, UID, "BOUND_V1")
     for wk in range(1, 7):
         for d in range(1, 8):
             progression.complete_day(db, e, task_status="DONE")
-        progression.submit_selfcheck(db, e, best_answers(db, "BOUND", wk))  # макс flag_weight → флаги копятся
+        progression.submit_selfcheck(db, e, best_answers(db, "BOUND_V1", wk))  # макс flag_weight → флаги копятся
     pm = postmodule.run_flags(db, e)
     assert pm["kind"] == "flags"
     assert pm["auto_switch"] is False
@@ -145,8 +145,8 @@ def main():
 
     # ── 5. ПОСТМОДУЛЬ test (REAL): сильные ответы по теме ANX ──
     cleanup(db, UID)
-    e = progression.enroll(db, UID, "REAL")
-    cfg = db.get(m.PostmoduleConfig, "REAL")
+    e = progression.enroll(db, UID, "REAL_V1")
+    cfg = db.get(m.PostmoduleConfig, "REAL_V1")
     # для каждой темы выберем вариант с макс весом в каждом из 3 вопросов
     test_ans = {}
     for t in cfg.config["topics"]:
@@ -164,12 +164,12 @@ def main():
     # ── 6. ТЕСТ-РЕЖИМ: перемотка всей программы (best) + guard ──
     from app.services import testmode
     cleanup(db, UID)
-    en = progression.enroll(db, UID, "BOUND")                 # normal
+    en = progression.enroll(db, UID, "BOUND_V1")                 # normal
     try:
         testmode.run(db, en, scope="program"); assert False, "перемотка не должна работать в normal"
     except ValueError:
         pass
-    et = progression.enroll(db, UID, "BOUND", mode="test")     # test
+    et = progression.enroll(db, UID, "BOUND_V1", mode="test")     # test
     one = testmode.run(db, et, scope="day")
     assert one["steps"][0]["event"] == "day" and et.status == "active"
     full = testmode.run(db, et, scope="program", preset="best")

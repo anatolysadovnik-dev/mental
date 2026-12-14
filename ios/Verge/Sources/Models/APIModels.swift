@@ -137,6 +137,11 @@ struct EnrollResponse: Codable, Sendable {
 /// `completed` (2 поля) · `selfcheck_due` (2 поля) · активный день (полный payload).
 struct DayResponse: Codable, Sendable {
     let status: String
+    /// Схема контента программы: 1 — исходная, 2 — стандарт VERGE 2.0 (шаги задания,
+    /// 2 рефлексии, части текстовой практики, тест программы). Нет поля — значит 1.
+    let schema: Int
+    /// Для `program_test_due`: какой тест ждёт ответа — `entry` или `final`.
+    let testKind: ProgramTestKind?
     let doneToday: Bool?
     let session: DaySession?
     let week: Int?
@@ -146,7 +151,8 @@ struct DayResponse: Codable, Sendable {
     let steps: [DayStep]
 
     enum CodingKeys: String, CodingKey {
-        case status, session, week, day, steps
+        case status, session, week, day, steps, schema
+        case testKind = "kind"
         case doneToday = "done_today"
         case dayTitle = "day_title"
         case weekIntro = "week_intro"
@@ -155,6 +161,8 @@ struct DayResponse: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         status = try c.decode(String.self, forKey: .status)
+        schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? 1
+        testKind = try c.decodeIfPresent(ProgramTestKind.self, forKey: .testKind)
         doneToday = try c.decodeIfPresent(Bool.self, forKey: .doneToday)
         session = try c.decodeIfPresent(DaySession.self, forKey: .session)
         week = try c.decodeIfPresent(Int.self, forKey: .week)
@@ -167,6 +175,8 @@ struct DayResponse: Codable, Sendable {
     var isActive: Bool { status == "active" }
     var isSelfcheckDue: Bool { status == "selfcheck_due" }
     var isCompleted: Bool { status == "completed" }
+    /// v2: перед неделей 1 — входной тест, после недели 6 — финальный (`testKind`).
+    var isProgramTestDue: Bool { status == "program_test_due" }
 }
 
 /// Вводный экран недели — показывается один раз, в день 1 (как в боте).
@@ -210,6 +220,23 @@ struct DayStep: Codable, Identifiable, Sendable {
     let options: [String]
     let code: String?
     let title: String?
+    /// v2, шаг `audio`: `false` — сценарий есть, записи пока нет (код пустой).
+    let available: Bool?
+
+    // v2, шаг `text`: какая часть практики сегодня (пара дней, `day_range`)
+    let part: Int?
+    let partsTotal: Int?
+    /// Одна часть на несколько дней — сегодня «продолжаем вчерашнюю практику».
+    let continues: Bool
+    /// Номер вчерашней части (её можно развернуть; по умолчанию свёрнута).
+    let previousPart: Int?
+
+    // v2, шаг `info` с `role == "block"`: дополнительный авторский блок
+    let blockKind: String?
+    let body: String?
+    /// Где автор поставил блок: `week_start`, `before_task`, `after_task`, `after_audio`,
+    /// `after_reflection`, `week_end`.
+    let at: String?
 
     /// Стабильный идентификатор для `ForEach`: шаги приходят массивом без id,
     /// а порядок внутри дня фиксирован.
@@ -217,7 +244,11 @@ struct DayStep: Codable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case kind, role, text, question, prompt, focus, task, options, code, title
+        case part, continues, body, at, available
         case asksStatus = "asks_status"
+        case partsTotal = "parts_total"
+        case previousPart = "previous_part"
+        case blockKind = "block_kind"
     }
 
     init(from decoder: Decoder) throws {
@@ -233,7 +264,18 @@ struct DayStep: Codable, Identifiable, Sendable {
         options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
         code = try c.decodeIfPresent(String.self, forKey: .code)
         title = try c.decodeIfPresent(String.self, forKey: .title)
+        available = try c.decodeIfPresent(Bool.self, forKey: .available)
+        part = try c.decodeIfPresent(Int.self, forKey: .part)
+        partsTotal = try c.decodeIfPresent(Int.self, forKey: .partsTotal)
+        continues = try c.decodeIfPresent(Bool.self, forKey: .continues) ?? false
+        previousPart = try c.decodeIfPresent(Int.self, forKey: .previousPart)
+        blockKind = try c.decodeIfPresent(String.self, forKey: .blockKind)
+        body = try c.decodeIfPresent(String.self, forKey: .body)
+        at = try c.decodeIfPresent(String.self, forKey: .at)
     }
+
+    /// Авторский блок v2 («Что будет на этой неделе», «После аудио — для себя»…).
+    var isBlock: Bool { kind == .info && role == "block" }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -245,14 +287,25 @@ struct DayStep: Codable, Identifiable, Sendable {
 struct DayTask: Codable, Sendable {
     let text: String?
     let subtasks: [String]
+    /// v2: задание из шагов (обычно два). Пусто — программа v1, тогда `text` + `subtasks`.
+    let steps: [TaskStepItem]
 
-    enum CodingKeys: String, CodingKey { case text, subtasks }
+    enum CodingKeys: String, CodingKey { case text, subtasks, steps }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         text = try c.decodeIfPresent(String.self, forKey: .text)
         subtasks = try c.decodeIfPresent([String].self, forKey: .subtasks) ?? []
+        steps = try c.decodeIfPresent([TaskStepItem].self, forKey: .steps) ?? []
     }
+
+    var isEmpty: Bool { (text ?? "").isEmpty && subtasks.isEmpty && steps.isEmpty }
+}
+
+/// Шаг задания v2: необязательный заголовок («Вспомните два случая») + текст.
+struct TaskStepItem: Codable, Sendable, Hashable {
+    let title: String?
+    let text: String
 }
 
 struct OpenDayResponse: Codable, Sendable {
@@ -283,9 +336,13 @@ struct SelfcheckQuestions: Codable, Sendable {
     /// перед вопросами самопроверки, а не каждый день (коммит 9990668).
     let morningMarkers: [Marker]
     let eveningMarkers: [Marker]
+    /// v2: «Пять вопросов недели» — заголовок и вводный текст; маркеров нет, зон нет.
+    let schema: Int
+    let title: String?
+    let intro: String?
 
     enum CodingKeys: String, CodingKey {
-        case week, questions
+        case week, questions, schema, title, intro
         case morningMarkers = "morning_markers"
         case eveningMarkers = "evening_markers"
     }
@@ -293,6 +350,9 @@ struct SelfcheckQuestions: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         week = try c.decode(Int.self, forKey: .week)
+        schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? 1
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        intro = try c.decodeIfPresent(String.self, forKey: .intro)
         questions = try c.decodeIfPresent([SelfcheckQuestion].self, forKey: .questions) ?? []
         morningMarkers = try c.decodeIfPresent([Marker].self, forKey: .morningMarkers) ?? []
         eveningMarkers = try c.decodeIfPresent([Marker].self, forKey: .eveningMarkers) ?? []
@@ -317,7 +377,8 @@ struct Marker: Codable, Identifiable, Sendable {
 
 /// Результат самопроверки. Баллы скрыты намеренно (§16) — бэкенд их не отдаёт.
 struct SelfcheckResult: Codable, Sendable {
-    let zone: Zone
+    /// `nil` у программ v2: вопросы недели без зон и интерпретаций (стандарт VERGE 2.0 §7).
+    let zone: Zone?
     let week: Int?
     let userText: String?
     let recommendation: String?
@@ -333,7 +394,7 @@ struct SelfcheckResult: Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        zone = try c.decode(Zone.self, forKey: .zone)
+        zone = try c.decodeIfPresent(Zone.self, forKey: .zone)
         week = try c.decodeIfPresent(Int.self, forKey: .week)
         userText = try c.decodeIfPresent(String.self, forKey: .userText)
         recommendation = try c.decodeIfPresent(String.self, forKey: .recommendation)
@@ -404,7 +465,8 @@ struct EnrollmentStatusResponse: Codable, Sendable {
 
 struct WeekZone: Codable, Identifiable, Sendable {
     let week: Int
-    let zone: Zone
+    /// `nil` — неделя пройдена, но зоны нет (программы v2).
+    let zone: Zone?
 
     var id: Int { week }
 }
@@ -593,9 +655,70 @@ struct TextResolve: Codable, Sendable {
     let language: String?
     let body: String
     let fallback: Bool?
+    /// v2: текст по дням пары (`day_range`). `nil` — практика v1 без деления.
+    let parts: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case code, title, language, body, fallback
+        case code, title, language, body, fallback, parts
+    }
+
+    /// Часть с номером `n` (с 1). Без деления — весь текст.
+    func part(_ n: Int?) -> String {
+        guard let parts, let n, parts.indices.contains(n - 1) else { return body }
+        return parts[n - 1]
+    }
+}
+
+// MARK: - Тест программы (v2)
+
+enum ProgramTestKind: String, Codable, Sendable {
+    case entry
+    case final
+}
+
+/// Входной (перед неделей 1) или финальный (после недели 6) тест программы v2.
+/// Вопросы одинаковые; ответы — индексы вариантов шкалы. Без баллов и выводов.
+struct ProgramTest: Codable, Sendable {
+    let kind: ProgramTestKind
+    let title: String?
+    let intro: String?
+    let scale: [String]
+    let questions: [ProgramTestQuestion]
+    /// Блоки «до старта» (для входного) или «после программы» (для финального).
+    let blocks: [ContentBlock]
+
+    enum CodingKeys: String, CodingKey { case kind, title, intro, scale, questions, blocks }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(ProgramTestKind.self, forKey: .kind)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        intro = try c.decodeIfPresent(String.self, forKey: .intro)
+        scale = try c.decodeIfPresent([String].self, forKey: .scale) ?? []
+        questions = try c.decodeIfPresent([ProgramTestQuestion].self, forKey: .questions) ?? []
+        blocks = try c.decodeIfPresent([ContentBlock].self, forKey: .blocks) ?? []
+    }
+}
+
+struct ProgramTestQuestion: Codable, Identifiable, Sendable {
+    let id: String
+    let text: String
+}
+
+struct ContentBlock: Codable, Sendable {
+    let kind: String?
+    let title: String?
+    let text: String
+}
+
+struct ProgramTestSubmitResponse: Codable, Sendable {
+    let kind: ProgramTestKind
+    let next: ProgramTestNext
+
+    struct ProgramTestNext: Codable, Sendable {
+        let status: EnrollmentStatus
+        let week: Int?
+        let day: Int?
     }
 }
 

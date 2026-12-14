@@ -17,6 +17,11 @@
 Виды шагов (порядок = порядок прохождения):
   morning:  info(intent)* → focustask → audio? → text?
   evening:  focustask → quiz? → free_text × 3
+
+Программы схемы v2 (стандарт VERGE 2.0) — `today["schema"] == 2`:
+  morning:  info(block)* → focustask (шаги задания; в день 7 — только фокус) → text? → audio?
+  evening:  focustask (статус; кроме дня 7) → free_text × 2 → info(block)*
+У шага text есть `part`/`parts_total`/`continues`/`previous_part` — часть пары дней.
 """
 from __future__ import annotations
 
@@ -77,6 +82,87 @@ def _evening(today: dict) -> list[dict]:
     return steps
 
 
+def _esc(s: str | None) -> str:
+    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _steps_text(steps: list[dict]) -> str:
+    out = []
+    for i, st in enumerate(steps, start=1):
+        head = f"<b>Шаг {i}.</b> " + (f"<b>{_esc(st.get('title'))}</b>\n" if st.get("title") else "")
+        out.append(head + _esc(st.get("text")))
+    return "\n\n".join(out)
+
+
+def _block_step(b: dict) -> dict:
+    title = b.get("title")
+    return {"kind": "info", "role": "block", "block_kind": b.get("kind"), "at": b.get("at"),
+            "title": title, "body": b.get("text"),
+            "text": (f"<b>{_esc(title)}</b>\n" if title else "") + _esc(b.get("text"))}
+
+
+def _text_label(tp: dict | None) -> str | None:
+    """Подпись части практики — та же, что показывает iOS (ключи String Catalog там свои)."""
+    if not tp:
+        return None
+    if tp.get("continues"):
+        return "Продолжаем вчерашнюю практику"
+    if tp.get("parts_total", 1) > 1:
+        return f"Часть {tp['part']} из {tp['parts_total']}"
+    return None
+
+
+def _morning_v2(today: dict) -> list[dict]:
+    blocks = today.get("blocks") or []
+    steps = [_block_step(b) for b in blocks if b.get("at") in ("week_start", "before_task")]
+    task_steps = today.get("task_steps") or []
+    focus = today.get("focus")
+    text = f"📌 <b>Фокус дня</b>\n{_esc(focus)}"
+    if task_steps:
+        text += f"\n\n📝 <b>Задание дня</b>\n{_steps_text(task_steps)}" \
+                "\n\n<i>Занимайтесь днём, а вечером вернитесь закрыть день.</i>"
+    steps.append({
+        "kind": "focustask", "role": "morning", "focus": focus,
+        "task": {"text": None, "subtasks": [s.get("text") for s in task_steps], "steps": task_steps},
+        "asks_status": False, "text": text,
+    })
+    steps += [_block_step(b) for b in blocks if b.get("at") == "after_task"]
+    t = today.get("text")
+    if t:
+        tp = today.get("text_part") or {}
+        steps.append({"kind": "text", "code": t.get("code"), "title": t.get("title"),
+                      "part": tp.get("part"), "parts_total": tp.get("parts_total"),
+                      "continues": tp.get("continues", False),
+                      "previous_part": tp.get("previous_part"),
+                      "label": _text_label(tp)})
+    a = today.get("audio")
+    if a:
+        steps.append({"kind": "audio", "code": a.get("code"), "title": a.get("title")})
+    elif today.get("audio_pending"):
+        # записи нет: шаг без кода и `available: false` — клиент покажет заметку, день не блокируется
+        steps.append({"kind": "audio", "code": None, "available": False,
+                      "title": today["audio_pending"].get("title")})
+    steps += [_block_step(b) for b in blocks if b.get("at") == "after_audio"]
+    return steps
+
+
+def _evening_v2(today: dict) -> list[dict]:
+    steps: list[dict] = []
+    task_steps = today.get("task_steps") or []
+    if task_steps:
+        steps.append({
+            "kind": "focustask", "role": "evening", "focus": today.get("focus"),
+            "task": {"text": None, "subtasks": [s.get("text") for s in task_steps], "steps": task_steps},
+            "asks_status": True, "status_options": ["DONE", "PARTIAL", "NOT_DONE"],
+            "text": f"📝 <b>Задание дня</b>\n{_steps_text(task_steps)}\n\nКак прошло сегодня?",
+        })
+    for q in today.get("reflection") or []:
+        steps.append({"kind": "free_text", "prompt": q, "text": q})
+    blocks = today.get("blocks") or []
+    steps += [_block_step(b) for b in blocks if b.get("at") in ("after_reflection", "week_end")]
+    return steps
+
+
 def build(today: dict) -> dict:
     """Сырой день (`progression.get_today`) → день + готовые шаги.
 
@@ -89,5 +175,8 @@ def build(today: dict) -> dict:
         return {**today, "steps": [], "session": None}
 
     session = today.get("session", "morning")
-    steps = _morning(today) if session == "morning" else _evening(today)
+    if today.get("schema") == 2:
+        steps = _morning_v2(today) if session == "morning" else _evening_v2(today)
+    else:
+        steps = _morning(today) if session == "morning" else _evening(today)
     return {**today, "steps": steps}

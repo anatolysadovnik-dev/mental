@@ -28,6 +28,8 @@ def _schema():
         try:
             for f in sorted((content / "modules").glob("*.yaml")):
                 load_module(db, f)
+            from app import programs
+            programs.reconcile(db)
             intake = content / "intake.yaml"
             if intake.exists():
                 load_intake(db, intake)

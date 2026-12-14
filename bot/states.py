@@ -14,6 +14,10 @@ class SelfcheckStates(StatesGroup):
     answering = State()          # 10 вопросов недельной самопроверки
 
 
+class ProgramTestStates(StatesGroup):
+    answering = State()          # v2: входной/финальный тест программы (вопросы можно пропускать)
+
+
 class PostmoduleStates(StatesGroup):
     answering = State()          # 21 вопрос постмодульного теста (REAL): смежные темы
 

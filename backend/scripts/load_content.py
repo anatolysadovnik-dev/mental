@@ -1,9 +1,14 @@
 """Загрузить весь контент в БД и вывести отчёт-проверку.
 
-Запуск:  python -m scripts.load_content
+Запуск:  python -m scripts.load_content [--strict]
+
+Контейнер вызывает без --strict: конфликт версий (см. ContentConflict) печатается как ERROR, запись
+пропускается, остальной контент грузится, старт сервера не блокируется. С --strict (CI, проверка перед
+выкладкой) любой ERROR даёт ненулевой код возврата.
 Схему создаёт Alembic (`alembic upgrade head`); create_all здесь — безопасный фолбэк
 для отсутствующих таблиц (idempotent), чтобы скрипт работал и standalone.
 """
+import sys
 from pathlib import Path
 
 from sqlalchemy import func, select
@@ -11,21 +16,36 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.database import SessionLocal, engine
 from app import models as m
-from app.content_loader import (load_module, load_intake,
+from app import programs
+from app.content_loader import (ContentConflict, load_module, load_intake,
                                 load_module_translation, load_intake_translation)
 
 CONTENT = Path(settings.content_dir)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
+    strict = "--strict" in (sys.argv[1:] if argv is None else argv)
+    errors: list[str] = []
     m.Base.metadata.create_all(engine)  # фолбэк; после alembic upgrade — no-op
 
     with SessionLocal() as db:
         # модули (ru — основной язык, base-таблицы)
         module_files = sorted((CONTENT / "modules").glob("*.yaml"))
         for f in module_files:
-            code = load_module(db, f)
+            try:
+                code = load_module(db, f)
+            except ContentConflict as e:
+                db.rollback()
+                errors.append(f"ERROR {f.name}: пропущен — {e}")
+                print(errors[-1])
+                continue
             print(f"✓ модуль загружен: {code}  ({f.name})")
+
+        # какая версия программы отдаётся новым записям — по реестру content/programs.yaml
+        for msg in programs.reconcile(db):
+            print(f"· версии: {msg}")
+            if msg.startswith("ERROR"):
+                errors.append(msg)
 
         # интейк (после модулей — чтобы привязать направления к загруженным модулям)
         intake_file = CONTENT / "intake.yaml"
@@ -88,6 +108,14 @@ def main() -> None:
         if bound_dir:
             print(f"  intake: направление BOUND → модуль '{bound_dir.module_code}'")
 
+        from scripts.release_report import print_report
+        print()
+        print_report(db)
+
+    if errors:
+        print(f"\n!!! ошибок загрузки контента: {len(errors)} (см. ERROR выше)")
+    return 1 if (errors and strict) else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

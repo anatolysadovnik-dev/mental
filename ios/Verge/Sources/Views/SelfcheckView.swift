@@ -10,6 +10,9 @@ import SwiftUI
 ///
 /// Слово «диагностика» в интерфейсе запрещено (§16) — только «самопроверка».
 /// Баллы пользователю не показываются.
+///
+/// Программы v2 (стандарт VERGE 2.0): маркеров нет, вместо 10 вопросов — «Пять вопросов
+/// недели» на шкале. Ответы сохраняются без зон и интерпретаций, отвечать можно не на все.
 struct SelfcheckView: View {
     let eid: Int
     let onFinish: () -> Void
@@ -35,7 +38,8 @@ struct SelfcheckView: View {
                     questionnaire
                 }
             }
-            .navigationTitle(Text(vm.result == nil ? "selfcheck.title" : "selfcheck.resultTitle"))
+            .navigationTitle(Text(vm.isV2 ? "selfcheck.weekQuestionsTitle"
+                                  : (vm.result == nil ? "selfcheck.title" : "selfcheck.resultTitle")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if vm.result == nil {
@@ -79,6 +83,18 @@ struct SelfcheckView: View {
     @ViewBuilder
     private var pageContent: some View {
         switch vm.currentPage {
+        case .markersIntro where vm.isV2:
+            VStack(alignment: .leading, spacing: t.spacing.m) {
+                Text(vm.questions?.title ?? L10n("selfcheck.weekQuestionsTitle").text)
+                    .font(t.font.titleS)
+                    .foregroundStyle(t.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let intro = vm.questions?.intro, !intro.isEmpty {
+                    ContentText(raw: intro)
+                }
+                InlineSerifQuote(text: L10n("selfcheck.weekQuestionsNote").text)
+            }
+
         case .markersIntro:
             VStack(alignment: .leading, spacing: t.spacing.m) {
                 Text("selfcheck.markersIntro")
@@ -173,17 +189,30 @@ struct SelfcheckView: View {
     private func resultScreen(_ result: SelfcheckResult) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: t.spacing.xl) {
-                HStack(spacing: t.spacing.m) {
-                    Circle()
-                        .fill(t.zoneColor(result.zone))
-                        .frame(width: 14, height: 14)
-                        .accessibilityHidden(true)
-                    Text(L10n(result.zone.titleKey))
-                        .font(t.font.titleM)
-                        .foregroundStyle(t.ink)
+                if let zone = result.zone {
+                    HStack(spacing: t.spacing.m) {
+                        Circle()
+                            .fill(t.zoneColor(zone))
+                            .frame(width: 14, height: 14)
+                            .accessibilityHidden(true)
+                        Text(L10n(zone.titleKey))
+                            .font(t.font.titleM)
+                            .foregroundStyle(t.ink)
+                    }
+                } else {
+                    // v2: без зон и выводов — только подтверждение, что ответы сохранены
+                    VStack(alignment: .leading, spacing: t.spacing.s) {
+                        Text("selfcheck.savedTitle")
+                            .font(t.font.titleM)
+                            .foregroundStyle(t.ink)
+                        Text("selfcheck.savedBody")
+                            .font(t.font.body)
+                            .foregroundStyle(t.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
-                if let text = result.userText {
+                if let text = result.userText, !text.isEmpty {
                     PageCard {
                         Text(text)
                             .font(t.font.body)
@@ -203,7 +232,7 @@ struct SelfcheckView: View {
                         .staggerIn(index: index)
                 }
 
-                if let recommendation = result.recommendation {
+                if let recommendation = result.recommendation, !recommendation.isEmpty {
                     ContentCard(label: L10n("selfcheck.recommendation").text,
                                 title: nil,
                                 text: recommendation,
@@ -256,6 +285,9 @@ final class SelfcheckViewModel: ObservableObject {
         self.api = api
     }
 
+    /// Программа v2: «Пять вопросов недели», без маркеров и зон.
+    var isV2: Bool { (questions?.schema ?? 1) >= 2 }
+
     /// 1 вступление + маркеры + вопросы.
     var totalPages: Int {
         guard let q = questions else { return 1 }
@@ -285,7 +317,8 @@ final class SelfcheckViewModel: ObservableObject {
             guard let marker = marker(phase: phase, index: index) else { return true }
             return markerAnswer(phase: phase, idx: marker.idx) != nil
         case .question(let index):
-            guard let question = question(at: index) else { return true }
+            // v2: ответ не обязателен (стандарт VERGE 2.0 §6 — без принуждения)
+            guard !isV2, let question = question(at: index) else { return true }
             return answers[question.q] != nil
         }
     }

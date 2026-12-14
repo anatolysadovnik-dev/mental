@@ -90,7 +90,9 @@ struct DayFlowView: View {
 
     private func taskStatusStep(_ step: DayStep) -> some View {
         VStack(alignment: .leading, spacing: t.spacing.l) {
-            if let task = step.task {
+            if let task = step.task, !task.steps.isEmpty {
+                TaskStepsCard(steps: task.steps)
+            } else if let task = step.task {
                 ContentCard(label: L10n("today.task").text,
                             title: nil,
                             text: task.text,

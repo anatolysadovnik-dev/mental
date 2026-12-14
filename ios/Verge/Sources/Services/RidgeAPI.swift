@@ -82,6 +82,8 @@ protocol RidgeAPIProtocol: Sendable {
 
     // самопроверка
     func selfcheckQuestions(eid: Int) async throws -> SelfcheckQuestions
+    func programTest(eid: Int) async throws -> ProgramTest
+    func submitProgramTest(eid: Int, answers: [String: Int]) async throws -> ProgramTestSubmitResponse
     func submitSelfcheck(eid: Int, answers: [Int: Int],
                          morning: [Int: Int], evening: [Int: Int]) async throws -> SelfcheckResult
 
@@ -270,6 +272,15 @@ actor RidgeAPI: RidgeAPIProtocol {
 
     func selfcheckQuestions(eid: Int) async throws -> SelfcheckQuestions {
         try await get("/api/v1/enrollments/\(eid)/selfcheck-questions")
+    }
+
+    func programTest(eid: Int) async throws -> ProgramTest {
+        try await get("/api/v1/enrollments/\(eid)/program-test")
+    }
+
+    /// Ответы — индексы вариантов шкалы по id вопроса; пропущенные вопросы просто не передаются.
+    func submitProgramTest(eid: Int, answers: [String: Int]) async throws -> ProgramTestSubmitResponse {
+        try await post("/api/v1/enrollments/\(eid)/program-test", json: ["answers": answers])
     }
 
     func submitSelfcheck(eid: Int, answers: [Int: Int],

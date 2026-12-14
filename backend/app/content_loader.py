@@ -2,21 +2,25 @@
 
 Идемпотентно: перед загрузкой удаляет прежние строки того же модуля / весь интейк.
 Валидация структуры — по нормативу §20 (см. check_module).
+YAML со `schema: 2` (стандарт VERGE 2.0) проверяется и грузится в app.content_v2.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 import yaml
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app import content_v2
 
 
 # ── валидация модуля (норматив §6/§20) ───────────────────────────────────────
 
 def check_module(data: dict) -> list[str]:
+    if content_v2.is_v2(data):
+        return content_v2.check_module(data)
     issues: list[str] = []
     weeks = data.get("weeks", [])
     if len(weeks) != 6:
@@ -96,10 +100,15 @@ def _text_variant_specs(t: dict):
 
 # ── загрузка модуля ──────────────────────────────────────────────────────────
 
+class ContentConflict(ValueError):
+    """Перезагрузка подменила бы контент записи, на которой уже идут маршруты (v1 ↔ v2 под тем же кодом)."""
+
+
 def load_module(db: Session, yaml_path: str | Path, *, validate: bool = True) -> str:
     data = yaml.safe_load(Path(yaml_path).read_text())
     mod = data["module"]
     code = mod["code"]
+    program = mod.get("program") or code        # канонический код программы (см. app/programs.py)
 
     if validate:
         issues = check_module(data)
@@ -115,6 +124,19 @@ def load_module(db: Session, yaml_path: str | Path, *, validate: bool = True) ->
     # (каскадит на day/selfcheck/zones/criticals и audio→variants), а сам Module обновляем
     # на месте — так enrollments/intake_directions/дневник ни на миг не остаются без родителя.
     existing = db.get(m.Module, code)
+    if existing is not None:
+        # Защита начатых маршрутов: схему (v1 ↔ v2) и программу записи с enrollments не меняем —
+        # у пользователей посреди прохождения сменились бы дни, вопросы и ответы. Новая версия
+        # контента кладётся отдельной записью (например, ANX_V1 с module.program: ANX).
+        new_schema = 2 if content_v2.is_v2(data) else 1
+        if existing.schema_version != new_schema or (existing.program_code or code) != program:
+            started = db.scalar(select(func.count()).select_from(m.Enrollment)
+                                .where(m.Enrollment.module_code == code))
+            if started:
+                raise ContentConflict(
+                    f"{code}: в БД схема {existing.schema_version}/программа {existing.program_code or code}, "
+                    f"в {Path(yaml_path).name} схема {new_schema}/программа {program}, а на записи идут маршруты "
+                    f"({started}). Новую версию положите отдельной записью (module.code=<КОД>_V1, module.program: {program}).")
     # снимок кэша доставки аудио (tg_file_id и т.п.) по (код, язык) — перезагрузка контента
     # не должна каждый раз стирать уже накопленный кэш отправки в Telegram/WhatsApp.
     # Восстанавливаем только если storage_key не поменялся (иначе кэш будет указывать на
@@ -140,15 +162,31 @@ def load_module(db: Session, yaml_path: str | Path, *, validate: bool = True) ->
         existing.name = mod["name"]
         existing.subtitle = mod.get("subtitle")
         existing.content_version = mod["content_version"]
-        existing.final_product_kind = mod["final_product_kind"]
-        existing.postmodule_kind = mod["postmodule_kind"]
+        existing.final_product_kind = mod.get("final_product_kind", "none")
+        existing.postmodule_kind = mod.get("postmodule_kind", "none")
         existing.passport = data.get("passport", {})
+        existing.program_code = program
+        # поля v2 сбрасываем: при перезагрузке v1 они не должны остаться от прежней версии
+        existing.schema_version = 1
+        existing.source = existing.program_test = existing.blocks = None
     else:
+        # новая запись не перехватывает выдачу: если у программы уже есть запись, которую отдают
+        # новым записям, новая версия ждёт переключения в реестре (programs.yaml → serves)
+        taken = db.scalar(select(func.count()).select_from(m.Module)
+                          .where(m.Module.program_code == program, m.Module.serves_new.is_(True))) or 0
         db.add(m.Module(
             code=code, name=mod["name"], subtitle=mod.get("subtitle"),
-            content_version=mod["content_version"], final_product_kind=mod["final_product_kind"],
-            postmodule_kind=mod["postmodule_kind"], passport=data.get("passport", {}),
+            content_version=mod["content_version"],
+            final_product_kind=mod.get("final_product_kind", "none"),
+            postmodule_kind=mod.get("postmodule_kind", "none"), passport=data.get("passport", {}),
+            schema_version=1, program_code=program, serves_new=not taken,
         ))
+
+    if content_v2.is_v2(data):
+        db.flush()
+        content_v2.load_content(db, data, code, cache_snapshot)
+        db.commit()
+        return code
 
     markers = data.get("markers", {})
     for phase in ("morning", "evening"):
@@ -276,7 +314,7 @@ def _replace_translation(db: Session, model, language: str, fields: dict, **matc
 
 def load_module_translation(db: Session, yaml_path: str | Path, language: str | None = None,
                             *, validate: bool = True) -> str:
-    """Перевод модуля: та же структура, что у основного real.yaml/bound.yaml, но только
+    """Перевод модуля: та же структура, что у основного real_v1.yaml/bound_v1.yaml, но только
     текстовые поля (числа/веса игнорируются). Базовый ru-модуль должен быть уже загружен."""
     data = yaml.safe_load(Path(yaml_path).read_text())
     mod = data["module"]
@@ -295,6 +333,8 @@ def load_module_translation(db: Session, yaml_path: str | Path, language: str | 
     module = db.get(m.Module, code)
     if module is None:
         raise ValueError(f"модуль {code} ещё не загружен — сначала load_module (ru-файл)")
+    if module.schema_version == content_v2.SCHEMA_VERSION:
+        raise ValueError(f"модуль {code} в схеме v2 — формат переводов для v2 ещё не определён")
 
     _replace_translation(db, m.ModuleTranslation, language,
                         {"name": mod.get("name"), "subtitle": mod.get("subtitle"),

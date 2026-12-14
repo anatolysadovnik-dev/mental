@@ -5,6 +5,10 @@
 каждый день утомляли и не давали новой информации.
 
 Дневной гейт «1 день/сутки» — здесь (клиент). Бэкенд time-agnostic.
+
+Программы v2 (стандарт VERGE 2.0, `today["schema"] == 2`): задание из шагов, часть
+текстовой практики пары дней, авторские блоки; перед неделей 1 и после недели 6 — тест
+программы (status `program_test_due`); вопросы недели без маркеров и зон.
 """
 from aiogram import F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -18,7 +22,8 @@ import texts
 from api import api
 from keyboards import (MARKER_ICONS, MENU_TEXTS, SCALE_ICONS, main_menu_kb, marker_kb,
                        next_kb, options_kb, skip_kb, task_status_kb)
-from states import DayStates, FinalProductStates, PostmoduleStates, SelfcheckStates
+from states import (DayStates, FinalProductStates, PostmoduleStates, ProgramTestStates,
+                    SelfcheckStates)
 from voice import message_text
 from handlers.progress import resolve_eid
 
@@ -28,14 +33,57 @@ router = Router()
 # ── построение шагов дня ──────────────────────────────────────────────────────
 
 def _task_text(today: dict) -> str:
+    if today.get("task_steps"):                               # v2: задание из шагов
+        return texts.task_steps(today["task_steps"])
     task = today["task"]
     txt = task["text"] + ("".join(f"\n• {s}" for s in task.get("subtasks", []))
                           if task.get("subtasks") else "")
     return txt
 
 
+def _blocks(today: dict, *places: str) -> list[dict]:
+    return [{"kind": "info", "text": texts.block(b)}
+            for b in today.get("blocks") or [] if b.get("at") in places]
+
+
+def _build_morning_steps_v2(today: dict) -> list[dict]:
+    """v2: блоки начала недели → фокус (+ шаги задания; в день 7 задания нет) → текст → аудио."""
+    steps = _blocks(today, "week_start", "before_task")
+    combined = f"📌 <b>Фокус дня</b>\n{today['focus']}"
+    if today.get("task_steps"):
+        combined += (f"\n\n📝 <b>Задание дня</b>\n{_task_text(today)}"
+                     "\n\n<i>Занимайтесь днём, а вечером вернитесь закрыть день.</i>")
+    steps.append({"kind": "info", "text": combined})
+    steps += _blocks(today, "after_task")
+    if today.get("text"):
+        tx = today["text"]
+        tp = today.get("text_part") or {}
+        steps.append({"kind": "text", "code": tx["code"], "title": tx.get("title"),
+                      "part": tp.get("part") if (tp.get("parts_total") or 1) > 1 else None,
+                      "label": texts.text_part_label(tp)})
+    if today.get("audio"):
+        a = today["audio"]
+        steps.append({"kind": "audio", "code": a["code"], "title": a.get("title")})
+    steps += _blocks(today, "after_audio")
+    return steps
+
+
+def _build_evening_steps_v2(today: dict) -> list[dict]:
+    """v2: статус задания (кроме дня 7) → 2 рефлексии → блоки конца дня/недели."""
+    steps: list[dict] = []
+    if today.get("task_steps"):
+        steps.append({"kind": "focustask",
+                      "text": f"📝 <b>Задание дня</b>\n{_task_text(today)}\n\nКак прошло сегодня?"})
+    for q in today.get("reflection", []):
+        steps.append({"kind": "free_text", "prompt": q})
+    steps += _blocks(today, "after_reflection", "week_end")
+    return steps
+
+
 def _build_morning_steps(today: dict) -> list[dict]:
     """Утренняя сессия: открыть день — фокус + показ задания (+ аудио? + текст?)."""
+    if today.get("schema") == 2:
+        return _build_morning_steps_v2(today)
     steps: list[dict] = []
     for q in today.get("intent_questions") or []:           # W6-спец
         steps.append({"kind": "info", "text": f"🎯 {q}"})
@@ -57,6 +105,8 @@ def _build_morning_steps(today: dict) -> list[dict]:
 
 def _build_evening_steps(today: dict) -> list[dict]:
     """Вечерняя сессия: закрыть день — статус задания + квиз + рефлексия."""
+    if today.get("schema") == 2:
+        return _build_evening_steps_v2(today)
     steps: list[dict] = []
     steps.append({"kind": "focustask",
                   "text": f"📝 <b>Задание дня</b>\n{_task_text(today)}\n\nКак прошло сегодня?"})
@@ -126,6 +176,18 @@ async def show_today(target: Message, state: FSMContext, eid: int, *, force: boo
     mode = data.get("mode", "normal")
     today = await api.today(eid)
     st = today["status"]
+    if st == "completed" and today.get("schema") == 2:
+        # v2: финального продукта и постмодуля нет — тест программы уже пройден
+        await target.answer(texts.PROGRAM_COMPLETED_V2, reply_markup=main_menu_kb())
+        return
+    if st == "program_test_due":
+        kind = today.get("kind", "entry")
+        await state.update_data(eid=eid)
+        await target.answer(
+            texts.PROGRAM_TEST_DUE.get(kind, texts.PROGRAM_TEST_DUE["entry"]),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📋 Пройти тест", callback_data="pt_start")]]))
+        return
     if st == "completed":
         await target.answer(
             "🏁 Модуль пройден. Спасибо за эту работу с собой.",
@@ -220,8 +282,14 @@ async def _render_new(target: Message, state: FSMContext):
         try:
             info = await api.resolve_text(step["code"], "ru")
             body = (info.get("body") or "").strip()
+            # v2: только сегодняшняя часть пары дней (вчерашняя осталась выше в чате)
+            parts = info.get("parts") or []
+            if step.get("part") and 0 < step["part"] <= len(parts):
+                body = parts[step["part"] - 1].strip()
         except Exception:
             body = ""
+        if step.get("label"):
+            title = f"{title} · {step['label']}"
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Отметить как прочитано", callback_data="dtext_read")],
             [InlineKeyboardButton(text="Далее ▶️", callback_data="dtext_next")]])
@@ -455,7 +523,8 @@ async def cb_selfcheck_start(cb: CallbackQuery, state: FSMContext):
         sc_questions=payload["questions"], sc_idx=0, sc_answers={},
         sc_markers=markers, sc_mk_i=0, sc_morning={}, sc_evening={},
         sc_mopts={mk["idx"]: mk["options"] for mk in markers if mk["phase"] == "morning"},
-        sc_eopts={mk["idx"]: mk["options"] for mk in markers if mk["phase"] == "evening"})
+        sc_eopts={mk["idx"]: mk["options"] for mk in markers if mk["phase"] == "evening"},
+        sc_v2=payload.get("schema") == 2, sc_title=payload.get("title"), sc_intro=payload.get("intro"))
     await state.set_state(SelfcheckStates.answering)
     await cb.answer()
     if markers:
@@ -480,17 +549,40 @@ async def _sc_ask_first_question(target: Message, state: FSMContext):
         # завершаем сразу после маркеров, без обращения к qs[0].
         await _sc_finish(target, state, {})
         return
-    sent = await target.answer(f"🧾 Итоги недели — вопрос 1/{len(qs)}\n\n{qs[0]['question']}",
-                               reply_markup=options_kb(qs[0]["options"], "sc"))
+    if data.get("sc_v2"):
+        intro = data.get("sc_title") or "Вопросы недели"
+        if data.get("sc_intro"):
+            intro += f"\n{data['sc_intro']}"
+        await target.answer(f"🧾 <b>{intro}</b>\n<i>Без оценок и выводов — ответы просто "
+                            "сохраняются. Любой вопрос можно пропустить.</i>")
+    sent = await target.answer(f"🧾 {_sc_head(data)} — вопрос 1/{len(qs)}\n\n{qs[0]['question']}",
+                               reply_markup=_sc_kb(data, qs[0]["options"]))
     await state.update_data(sc_msg_id=sent.message_id)
+
+
+def _sc_head(data: dict) -> str:
+    return "Вопросы недели" if data.get("sc_v2") else "Итоги недели"
+
+
+def _sc_kb(data: dict, options: list[str]) -> InlineKeyboardMarkup:
+    """v1 — варианты; v2 — плюс «Пропустить» (ответ не обязателен, стандарт §6)."""
+    kb = options_kb(options, "sc")
+    if data.get("sc_v2"):
+        kb.inline_keyboard.append([InlineKeyboardButton(text="⏭ Пропустить", callback_data="sc:skip")])
+    return kb
 
 
 async def _sc_finish(target: Message, state: FSMContext, answers: dict[str, int]):
     data = await state.get_data()
-    await target.answer("🧾 Подвожу итоги недели…")
+    if not data.get("sc_v2"):
+        await target.answer("🧾 Подвожу итоги недели…")
     res = await api.selfcheck(data["eid"], {int(k): v for k, v in answers.items()},
                               morning=data.get("sc_morning"), evening=data.get("sc_evening"))
     await state.set_state(None)
+    if data.get("sc_v2"):
+        # v2: без разбора ИИ — стандарт запрещает автоматические интерпретации (§7)
+        await target.answer(texts.selfcheck_result(res), reply_markup=main_menu_kb())
+        return
     await target.answer(
         texts.selfcheck_result(res),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
@@ -531,19 +623,95 @@ async def cb_sc_marker(cb: CallbackQuery, state: FSMContext):
 
 @router.callback_query(SelfcheckStates.answering, F.data.startswith("sc:"))
 async def cb_sc_answer(cb: CallbackQuery, state: FSMContext):
-    idx = int(cb.data.split(":")[1])
+    raw = cb.data.split(":")[1]
     data = await state.get_data()
     qs, i = data["sc_questions"], data["sc_idx"]
     answers = data["sc_answers"]
-    answers[str(qs[i]["q"])] = idx
+    if raw != "skip":                                  # v2: вопрос можно пропустить
+        answers[str(qs[i]["q"])] = int(raw)
     await cb.answer()
     if i + 1 < len(qs):
         # следующий вопрос самопроверки перекрывает текущий (как в онбординге)
         await state.update_data(sc_idx=i + 1, sc_answers=answers)
-        await cb.message.edit_text(f"🧾 Итоги недели — вопрос {i + 2}/{len(qs)}\n\n{qs[i + 1]['question']}",
-                                   reply_markup=options_kb(qs[i + 1]["options"], "sc"))
+        await cb.message.edit_text(f"🧾 {_sc_head(data)} — вопрос {i + 2}/{len(qs)}\n\n{qs[i + 1]['question']}",
+                                   reply_markup=_sc_kb(data, qs[i + 1]["options"]))
         return
     await _sc_finish(cb.message, state, answers)
+
+
+# ── v2: тест программы (входной / финальный) ─────────────────────────────────
+
+@router.callback_query(F.data == "pt_start")
+async def cb_program_test_start(cb: CallbackQuery, state: FSMContext):
+    """Входной (перед неделей 1) или финальный (после недели 6) тест. Самоотчёт без
+    баллов и выводов, вопросы можно пропускать; блоки автора — до старта / после финиша."""
+    data = await state.get_data()
+    eid = data.get("eid") or await resolve_eid(cb.from_user.id, state)
+    await cb.answer()
+    if not eid:
+        return
+    test = await api.program_test(eid)
+    await state.update_data(eid=eid, pt=test, pt_i=0, pt_answers={})
+    await state.set_state(ProgramTestStates.answering)
+    head = f"📋 <b>{test.get('title') or 'Тест программы'}</b>"
+    if test.get("intro"):
+        head += f"\n{test['intro']}"
+    await cb.message.answer(f"{head}\n\n{texts.PROGRAM_TEST_NOTE}")
+    if test["kind"] == "entry":
+        for b in test.get("blocks") or []:
+            await cb.message.answer(texts.block(b))
+    if not test.get("questions"):
+        await _pt_finish(cb.message, state)
+        return
+    await _pt_ask(cb.message, state, edit=False)
+
+
+def _pt_kb(scale: list[str]) -> InlineKeyboardMarkup:
+    kb = options_kb(scale, "pt")
+    kb.inline_keyboard.append([InlineKeyboardButton(text="⏭ Пропустить", callback_data="pt:skip")])
+    return kb
+
+
+async def _pt_ask(target: Message, state: FSMContext, *, edit: bool):
+    data = await state.get_data()
+    test, i = data["pt"], data["pt_i"]
+    qs = test["questions"]
+    text = f"📋 Вопрос {i + 1}/{len(qs)}\n\n{qs[i]['text']}"
+    if edit:
+        await target.edit_text(text, reply_markup=_pt_kb(test["scale"]))
+    else:
+        await target.answer(text, reply_markup=_pt_kb(test["scale"]))
+
+
+@router.callback_query(ProgramTestStates.answering, F.data.startswith("pt:"))
+async def cb_program_test_answer(cb: CallbackQuery, state: FSMContext):
+    raw = cb.data.split(":")[1]
+    data = await state.get_data()
+    test, i, answers = data["pt"], data["pt_i"], data["pt_answers"]
+    if raw != "skip":
+        answers[test["questions"][i]["id"]] = int(raw)
+    await cb.answer()
+    if i + 1 < len(test["questions"]):
+        await state.update_data(pt_i=i + 1, pt_answers=answers)
+        await _pt_ask(cb.message, state, edit=True)
+        return
+    await state.update_data(pt_answers=answers)
+    await cb.message.edit_reply_markup(reply_markup=None)
+    await _pt_finish(cb.message, state)
+
+
+async def _pt_finish(target: Message, state: FSMContext):
+    data = await state.get_data()
+    test = data["pt"]
+    await api.submit_program_test(data["eid"], data.get("pt_answers") or {})
+    await state.set_state(None)
+    kind = test["kind"]
+    await target.answer(texts.PROGRAM_TEST_DONE[kind], reply_markup=main_menu_kb())
+    if kind == "final":
+        for b in test.get("blocks") or []:
+            await target.answer(texts.block(b))
+        return
+    await show_today(target, state, data["eid"])
 
 
 @router.callback_query(F.data == "week_insight")

@@ -33,4 +33,7 @@ def resolve(db: Session, code: str, language: str = DEFAULT_LANGUAGE) -> dict | 
         "code": code, "title": asset.title,
         "language": variant.language, "requested_language": language, "fallback": fallback,
         "body": variant.body,
+        # v2: текст по дням пары (day_range); None — у v1-практик деления нет
+        "parts": variant.parts,
+        "day_range": asset.day_range,
     }

@@ -178,6 +178,11 @@ def journal_day(disp: str, entries: list[dict]) -> str:
 
 
 def selfcheck_result(r: dict) -> str:
+    if r.get("zone") is None:
+        # v2 (стандарт VERGE 2.0 §7): без зон и интерпретаций — только подтверждение
+        nxt = r.get("next", {})
+        tail = f"\n\nОткрыта неделя {nxt['week']}." if nxt.get("week") else ""
+        return "🧾 Ответы на вопросы недели сохранены." + tail
     z = ZONE.get(r["zone"], "•")
     parts = [f"{z} Итоги недели", "", r["user_text"], "", f"➡️ {r['recommendation']}"]
     for t in r.get("critical_texts", []):
@@ -271,3 +276,46 @@ def test_transcript(r: dict) -> list[str]:
             buf.append(f"\n📊 Постмодуль (флаги): смежные фокусы — {foc or '—'}")
     flush()
     return msgs
+
+
+# ── v2: тест программы и части практики ──────────────────────────────────────
+
+PROGRAM_TEST_DUE = {
+    "entry": ("📋 <b>Перед началом — входной тест</b>\n"
+              "Несколько вопросов о том, как вы сейчас. Без оценок и выводов: в конце "
+              "программы вы ответите на те же вопросы и сможете сравнить."),
+    "final": ("🏁 <b>Программа пройдена — финальный тест</b>\n"
+              "Те же вопросы, что в начале. Можно посмотреть, что изменилось за шесть недель."),
+}
+PROGRAM_TEST_NOTE = ("<i>Это самоотчёт об опыте, без оценок и выводов. "
+                     "Отвечайте как есть — любой вопрос можно пропустить.</i>")
+PROGRAM_TEST_DONE = {
+    "entry": "✅ Ответы сохранены. Программа начинается — первый день уже ждёт вас.",
+    "final": "🏁 Программа завершена. Спасибо, что прошли этот путь — ответы сохранены.",
+}
+PROGRAM_COMPLETED_V2 = "🏁 Программа пройдена. Спасибо за эту работу с собой."
+
+
+def task_steps(steps: list[dict]) -> str:
+    """Задание v2: «Шаг 1. Заголовок» + текст, шаги через пустую строку."""
+    out = []
+    for i, st in enumerate(steps, start=1):
+        head = f"<b>Шаг {i}.</b>" + (f" <b>{st['title']}</b>" if st.get("title") else "")
+        out.append(f"{head}\n{st.get('text') or ''}")
+    return "\n\n".join(out)
+
+
+def text_part_label(tp: dict | None) -> str | None:
+    """«Часть 2 из 2» / «Продолжаем вчерашнюю практику» / ничего — как в приложении."""
+    if not tp:
+        return None
+    if tp.get("continues"):
+        return "Продолжаем вчерашнюю практику"
+    if (tp.get("parts_total") or 1) > 1:
+        return f"Часть {tp['part']} из {tp['parts_total']}"
+    return None
+
+
+def block(b: dict) -> str:
+    title = b.get("title")
+    return (f"<b>{title}</b>\n" if title else "") + (b.get("text") or "")

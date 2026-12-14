@@ -68,6 +68,9 @@ targets:
         # development (симулятор/отладка на устройстве), Beta и Release — production
         # (TestFlight и App Store подписывают production-сертификатом APNs).
         CODE_SIGN_ENTITLEMENTS: Resources/Verge.entitlements
+        # Имя модуля не должно зависеть от PRODUCT_NAME конфигурации («Verge Dev» → Verge_Dev):
+        # тесты импортируют его как `@testable import Verge`.
+        PRODUCT_MODULE_NAME: Verge
       configs:
         Beta:
           CODE_SIGN_ENTITLEMENTS: Resources/VergeRelease.entitlements
@@ -84,6 +87,17 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: true
+        # Имя приложения зависит от конфигурации (PRODUCT_NAME в Config/*.xcconfig:
+        # «Verge Dev» / «Verge Beta» / «Verge»), а XcodeGen по умолчанию ждёт Verge.app —
+        # без явного TEST_HOST тесты не находят хост-приложение.
+        BUNDLE_LOADER: $(TEST_HOST)
+      configs:
+        Debug:
+          TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Verge Dev.app/Verge Dev"
+        Beta:
+          TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Verge Beta.app/Verge Beta"
+        Release:
+          TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Verge.app/Verge"
 
 schemes:
   Verge:

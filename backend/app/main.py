@@ -12,6 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.database import SessionLocal, get_db
 from app import models as m
+from app import programs
 from app.dependencies import current_user_id, is_internal, owned_enrollment, require_user_id
 from app.services import (intake as intake_svc, progression, postmodule, identity,
                           settings as settings_svc, finalproduct, audio as audio_svc, i18n,
@@ -55,12 +56,13 @@ def list_modules(lang: str = "ru", db: Session = Depends(get_db)):
     """Каталог модулей (паспорта). До входа в enrollment язык берём явным query-параметром
     (как у audio.resolve) — единого пользователя тут ещё может не быть под рукой."""
     language = lang if lang in i18n.SUPPORTED_LANGUAGES else i18n.DEFAULT_LANGUAGE
-    rows = db.execute(select(m.Module)).scalars().all()
     out = []
-    for x in rows:
+    # один элемент на программу из реестра (content/programs.yaml): канонический код, без служебных
+    # записей и без вторых версий; какая версия контента за ним — см. app/programs.py
+    for x in programs.catalog(db):
         view = i18n.overlay(db, m.ModuleTranslation, m.ModuleTranslation.module_code, x.code,
                             language, x, ["name", "subtitle", "passport"])
-        out.append({"code": x.code, "name": view["name"], "subtitle": view["subtitle"],
+        out.append({"code": x.program_code or x.code, "name": view["name"], "subtitle": view["subtitle"],
                     "content_version": x.content_version, "passport": view["passport"]})
     return out
 
@@ -69,8 +71,9 @@ def list_modules(lang: str = "ru", db: Session = Depends(get_db)):
 def get_week(code: str, n: int, lang: str = "ru", db: Session = Depends(get_db)):
     """Неделя модуля с днями и самопроверкой."""
     language = lang if lang in i18n.SUPPORTED_LANGUAGES else i18n.DEFAULT_LANGUAGE
+    row = programs.serving_row(db, code) if code.upper() in programs.registry() else None
     week = db.execute(
-        select(m.ModuleWeek).where(m.ModuleWeek.module_code == code.upper(), m.ModuleWeek.n == n)
+        select(m.ModuleWeek).where(m.ModuleWeek.module_code == (row or code.upper()), m.ModuleWeek.n == n)
     ).scalar_one_or_none()
     if not week:
         raise HTTPException(404, "week not found")
@@ -336,7 +339,7 @@ def user_enrollments(payload: dict = Body(...), uid: int | None = Depends(curren
         mod = db.get(m.Module, e.module_code)
         name = i18n.overlay(db, m.ModuleTranslation, m.ModuleTranslation.module_code, mod.code,
                             language, mod, ["name"])["name"] if mod else e.module_code
-        out.append({"enrollment_id": e.id, "module": e.module_code,
+        out.append({"enrollment_id": e.id, "module": programs.program_of(db, e.module_code),
                     "name": name, "status": e.status,
                     "week": e.current_week, "day": e.current_day, "mode": e.mode})
     return {"enrollments": out}
@@ -370,11 +373,14 @@ def enrollment_status(eid: int, uid: int | None = Depends(current_user_id),
                                             language, w, ["title"])["title"]}
         for w in mod_weeks
     ]
-    return {"module": e.module_code, "name": name,
+    return {"module": programs.program_of(db, e.module_code), "name": name,
             "status": e.status, "week": e.current_week, "day": e.current_day, "mode": e.mode,
             "total_weeks": 6, "total_days": 7, "days_completed": days_done,
             "days_total": 42, "started_at": e.started_at.isoformat() if e.started_at else None,
-            "weeks": [{"week": z.week_n, "zone": z.zone} for z in zones],
+            # v2: зон нет (стандарт VERGE 2.0 §7) — неделя пройдена, zone = null
+            "weeks": [{"week": z.week_n, "zone": None if z.zone == "NONE" else z.zone}
+                      for z in zones],
+            "schema": mod.schema_version if mod else 1,
             "week_titles": week_titles}
 
 
@@ -386,7 +392,8 @@ def journal_list(payload: dict = Body(...), uid: int | None = Depends(current_us
     language = i18n.resolve_language(db.get(m.User, uid))
     q = select(m.JournalEntry).where(m.JournalEntry.user_id == uid)
     if payload.get("module_code"):
-        q = q.where(m.JournalEntry.module_code == payload["module_code"].upper())
+        q = q.where(m.JournalEntry.module_code.in_(
+            programs.rows_of(db, payload["module_code"]) or [payload["module_code"].upper()]))
     rows = db.execute(q.order_by(m.JournalEntry.created_at.desc(), m.JournalEntry.id.desc())).scalars().all()
     names: dict[str, str] = {}
     for code in {j.module_code for j in rows if j.module_code}:
@@ -395,7 +402,7 @@ def journal_list(payload: dict = Body(...), uid: int | None = Depends(current_us
             names[code] = i18n.overlay(db, m.ModuleTranslation, m.ModuleTranslation.module_code,
                                        code, language, mod, ["name"])["name"]
     return {"entries": [
-        {"id": j.id, "source_type": j.source_type, "module_code": j.module_code,
+        {"id": j.id, "source_type": j.source_type, "module_code": programs.program_of(db, j.module_code),
          "module_name": names.get(j.module_code), "week": j.week_n, "day": j.day_n, "text": j.text,
          "created_at": j.created_at.isoformat() if j.created_at else None}
         for j in rows
@@ -410,8 +417,10 @@ def journal_add(payload: dict = Body(...), uid: int | None = Depends(current_use
     text = (payload.get("text") or "").strip()
     if not text:
         raise HTTPException(422, "пустая заметка")
+    code = (payload.get("module_code") or "").upper()
+    # канонический код → запись, на которой пользователь идёт (или отдаваемая новым записям)
     j = m.JournalEntry(user_id=uid, source_type="note",
-                       module_code=(payload.get("module_code") or None), text=text)
+                       module_code=(programs.enroll_target(db, uid, code) if code else None), text=text)
     db.add(j)
     db.commit()
     return {"id": j.id}
@@ -425,20 +434,22 @@ def enroll(payload: dict = Body(...), uid: int | None = Depends(current_user_id)
     # не должно расходиться. Смена маршрута — через /users/abandon-active.
     mode = payload.get("mode", "normal")
     requested = (payload.get("module_code") or "").upper()
+    requested_program = programs.program_of(db, requested) if db.get(m.Module, requested) else requested
     active = db.execute(
         select(m.Enrollment).where(m.Enrollment.user_id == uid,
                                    m.Enrollment.status.in_(("active", "selfcheck_due")),
                                    m.Enrollment.mode == mode)
     ).scalars().all()
-    if any(e.module_code != requested for e in active):
+    if any(programs.program_of(db, e.module_code) != requested_program for e in active):
         raise HTTPException(409, "уже идёт другая программа: сначала завершите или "
                                  "бросьте её (/users/abandon-active)")
-    e = progression.enroll(db, uid, payload["module_code"], mode=mode)
+    # начатый маршрут продолжается на своей версии контента; новый — на версии из реестра
+    e = progression.enroll(db, uid, programs.enroll_target(db, uid, requested, mode), mode=mode)
     language = i18n.resolve_language(db.get(m.User, uid))
     mod = db.get(m.Module, e.module_code)
     name = i18n.overlay(db, m.ModuleTranslation, m.ModuleTranslation.module_code, mod.code,
                         language, mod, ["name"])["name"] if mod else e.module_code
-    return {"enrollment_id": e.id, "module": e.module_code,
+    return {"enrollment_id": e.id, "module": programs.program_of(db, e.module_code),
             "name": name, "mode": e.mode,
             "week": e.current_week, "day": e.current_day, "status": e.status}
 
@@ -601,8 +612,12 @@ def selfcheck_questions(eid: int, uid: int | None = Depends(current_user_id),
         out.append({"q": q.q_index, "question": question_text, "options": base_texts})
     # маркеры идут блоком ПЕРЕД вопросами самопроверки: раз в неделю вместо ежедневных 10
     morning, evening = progression.get_markers(db, e, language=language)
+    # v2: заголовок и вводный текст вопросов недели (блок at=week_questions), маркеров нет
+    wq = next((b for b in (week.blocks or []) if b.get("at") == "week_questions"), None)
     return {"week": e.current_week, "questions": out,
-            "morning_markers": morning, "evening_markers": evening}
+            "morning_markers": morning, "evening_markers": evening,
+            "schema": week.module.schema_version,
+            "title": wq.get("title") if wq else None, "intro": wq.get("text") if wq else None}
 
 
 @app.post("/api/v1/enrollments/{eid}/selfcheck")
@@ -617,6 +632,29 @@ def selfcheck(eid: int, payload: dict = Body(...),
                                      evening=payload.get("evening"))
     r.pop("core_score", None); r.pop("flags", None)
     return r
+
+
+@app.get("/api/v1/enrollments/{eid}/program-test")
+def program_test(eid: int, uid: int | None = Depends(current_user_id),
+                 db: Session = Depends(get_db)):
+    """v2: входной (перед неделей 1) или финальный (после недели 6) тест программы.
+    Вопросы одни и те же; `kind` говорит, какой сейчас. 409 — тест сейчас не ожидается."""
+    try:
+        return progression.get_program_test(db, _enrollment(db, eid, uid))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/v1/enrollments/{eid}/program-test")
+def program_test_submit(eid: int, payload: dict = Body(...),
+                        uid: int | None = Depends(current_user_id),
+                        db: Session = Depends(get_db)):
+    """{answers: {"T1": idx, ...}} — пропуски допустимы. Баллов и выводов нет (§7)."""
+    try:
+        return progression.submit_program_test(db, _enrollment(db, eid, uid),
+                                               payload.get("answers") or {})
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/v1/enrollments/{eid}/final-product/template")
@@ -651,7 +689,7 @@ def final_product_file(eid: int, uid: int | None = Depends(current_user_id),
     fp = finalproduct.get_for_enrollment(db, enr)
     if fp is None:
         raise HTTPException(404, "final product not built yet")
-    fname = f"{enr.module_code}_личный_итог.md"
+    fname = f"{programs.program_of(db, enr.module_code)}_личный_итог.md"
     return Response(content=fp["md"], media_type="text/markdown",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 

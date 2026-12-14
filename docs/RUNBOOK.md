@@ -23,6 +23,7 @@
     handlers/         start, intake, flow, test, ask
     .env              BOT_TOKEN, API_BASE_URL, OPENAI_API_KEY, TESTER_IDS   ← НЕ в git
   content/            intake.yaml + modules/{bound,real}.yaml (эталонные модули)
+                      программы по стандарту VERGE 2.0 — `schema: 2`, формат: content/SCHEMA-v2.md
   docs/               эта документация
 ```
 

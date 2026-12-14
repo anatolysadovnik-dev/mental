@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app import programs
 from app.services import i18n
 
 
@@ -90,11 +91,11 @@ def score_intake(db: Session, answers: dict[int, int], *, user_id: int | None = 
     # какие модули вообще доступны сейчас (чтобы клиент никогда не упирался в тупик)
     dir_by_module = {d.module_code: d for d in directions if d.module_code}
     available_modules = [
-        {"code": mod.code, "name": _module_name(mod),
-         "is_leading": mod.code == leading_dir.module_code,
-         "is_focus": dir_by_module.get(mod.code) is not None
-                     and dir_by_module[mod.code].code in (focus1, focus2)}
-        for mod in db.execute(select(m.Module)).scalars().all()
+        {"code": mod.program_code or mod.code, "name": _module_name(mod),
+         "is_leading": (mod.program_code or mod.code) == leading_dir.module_code,
+         "is_focus": dir_by_module.get(mod.program_code or mod.code) is not None
+                     and dir_by_module[mod.program_code or mod.code].code in (focus1, focus2)}
+        for mod in programs.catalog(db)
     ]
 
     if persist and user_id is not None:

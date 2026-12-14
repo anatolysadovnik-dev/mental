@@ -7,7 +7,8 @@ import SwiftUI
 /// статус-бар прикрыт блюр-подложкой при скролле, основное действие закреплено
 /// внизу экрана (как в `DayFlowView`), а не в конце ленты. Содержание — из Mental.
 ///
-/// Три состояния по `status`: `active` (утро/вечер), `selfcheck_due`, `completed`.
+/// Состояния по `status`: `active` (утро/вечер), `selfcheck_due`, `program_test_due`
+/// (v2: входной/финальный тест программы), `completed`.
 struct TodayView: View {
     @StateObject private var vm = TodayViewModel()
     @EnvironmentObject private var language: LanguageStore
@@ -18,6 +19,7 @@ struct TodayView: View {
     @State private var showNote = false
     @State private var showEveningFlow = false
     @State private var showSelfcheck = false
+    @State private var showProgramTest = false
     @State private var showModulePicker = false
 
     /// Куда вернулись при последнем скролле (см. `scrollAnchor(_:space:)`) — нужно,
@@ -91,6 +93,14 @@ struct TodayView: View {
                 }
             }
         }
+        .sheet(isPresented: $showProgramTest) {
+            if let eid = vm.eid {
+                ProgramTestView(eid: eid) {
+                    showProgramTest = false
+                    vm.load()
+                }
+            }
+        }
         .sheet(isPresented: $showModulePicker) {
             ModulePickerSheet(modules: vm.modules) { code in
                 showModulePicker = false
@@ -133,7 +143,8 @@ struct TodayView: View {
 
     private var primaryAction: PrimaryAction? {
         guard let day = vm.day, vm.hasRoute,
-              !day.isCompleted, !day.isSelfcheckDue, !vm.isDoneToday else { return nil }
+              !day.isCompleted, !day.isSelfcheckDue, !day.isProgramTestDue,
+              !vm.isDoneToday else { return nil }
         if vm.session == .morning {
             return PrimaryAction(title: "today.openDay", isLoading: vm.isSubmitting) {
                 Task { await vm.openDay() }
@@ -199,8 +210,10 @@ struct TodayView: View {
         } else if let day = vm.day {
             if day.isCompleted {
                 completedState
+            } else if day.isProgramTestDue {
+                programTestDueState(kind: day.testKind ?? .entry)
             } else if day.isSelfcheckDue {
-                selfcheckDueState(week: day.week ?? 0)
+                selfcheckDueState(week: day.week ?? 0, isV2: day.schema >= 2)
             } else if vm.isDoneToday {
                 doneTodayState
             } else {
@@ -215,7 +228,8 @@ struct TodayView: View {
                        message: "today.completedBody")
     }
 
-    private func selfcheckDueState(week: Int) -> some View {
+    /// v1 — самопроверка с зонами; v2 — «пять вопросов недели» без оценок.
+    private func selfcheckDueState(week: Int, isV2: Bool) -> some View {
         // Заголовок содержит номер недели, поэтому собираем строку сами:
         // интерполяция внутрь LocalizedStringKey испортила бы сам ключ.
         let title = L10n("today.selfcheckDue").format(week)
@@ -229,11 +243,38 @@ struct TodayView: View {
                     .font(t.font.titleS)
                     .foregroundStyle(t.ink)
                     .multilineTextAlignment(.center)
-                Text("today.selfcheckDueBody")
+                Text(isV2 ? "today.weekQuestionsDueBody" : "today.selfcheckDueBody")
                     .font(t.font.body)
                     .foregroundStyle(t.inkMuted)
                     .multilineTextAlignment(.center)
-                AccentButton(title: "today.selfcheckStart") { showSelfcheck = true }
+                AccentButton(title: isV2 ? "today.weekQuestionsStart" : "today.selfcheckStart") {
+                    showSelfcheck = true
+                }
+                    .padding(.top, t.spacing.xs)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, t.spacing.s)
+        }
+    }
+
+    /// v2: входной тест перед неделей 1 / финальный после недели 6.
+    private func programTestDueState(kind: ProgramTestKind) -> some View {
+        PageCard {
+            VStack(spacing: t.spacing.m) {
+                Image(systemName: kind == .final ? "flag.checkered" : "list.bullet.clipboard")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(t.inkWhisper)
+                    .accessibilityHidden(true)
+                Text(kind == .final ? "today.programTestFinal" : "today.programTestEntry")
+                    .font(t.font.titleS)
+                    .foregroundStyle(t.ink)
+                    .multilineTextAlignment(.center)
+                Text(kind == .final ? "today.programTestFinalBody" : "today.programTestEntryBody")
+                    .font(t.font.body)
+                    .foregroundStyle(t.inkMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                AccentButton(title: "today.programTestStart") { showProgramTest = true }
                     .padding(.top, t.spacing.xs)
             }
             .frame(maxWidth: .infinity)
@@ -265,23 +306,75 @@ struct TodayView: View {
         }
     }
 
-    /// Утро: вопросы настройки (спец для недели 6) → фокус дня (главный, крупный блок) →
-    /// задание → аудио/текст → заметка (кнопка «Открыть день» теперь закреплена внизу экрана,
-    /// см. `primaryAction`/`bottomBar`).
-    @ViewBuilder
-    private var morningContent: some View {
-        ForEach(Array(vm.intentSteps.enumerated()), id: \.element.id) { index, step in
-            if let question = step.question {
-                ContentCard(label: L10n("today.intent").text,
-                            title: nil,
-                            text: question,
-                            accent: t.dustyBlue,
-                            icon: "sparkle")
-                    .staggerIn(index: index + 1)
+    /// Элемент утренней ленты. Порядок задаёт `morningItems`, а индекс каскадной анимации
+    /// берётся из позиции в этом списке — так индексы не повторяются (раньше аудио и текст
+    /// оба получали 4).
+    private enum MorningItem: Identifiable {
+        case block(DayStep)
+        case intent(DayStep)
+        case focus(DayStep)
+        case task(DayTask)
+        case audio(DayStep)
+        case text(DayStep)
+        case note
+
+        var id: String {
+            switch self {
+            case .block(let s):  return "block-\(s.id)"
+            case .intent(let s): return "intent-\(s.id)"
+            case .focus:         return "focus"
+            case .task:          return "task"
+            case .audio:         return "audio"
+            case .text:          return "text"
+            case .note:          return "note"
             }
         }
+    }
 
+    /// Утро: блоки начала недели (v2) → вопросы настройки (v1, неделя 6) → фокус дня
+    /// (главный, крупный блок) → задание → аудио/текст → блоки после практики → заметка.
+    /// Кнопка «Открыть день» закреплена внизу экрана (см. `primaryAction`/`bottomBar`).
+    private var morningItems: [MorningItem] {
+        let allBlocks = vm.blockSteps
+        func blocks(at places: Set<String>) -> [MorningItem] {
+            allBlocks.filter { places.contains($0.at ?? "") }.map(MorningItem.block)
+        }
+        var items = blocks(at: ["week_start", "before_task"])
+        items += vm.intentSteps.filter { $0.question != nil }.map(MorningItem.intent)
         if let focus = vm.focusStep {
+            items.append(.focus(focus))
+            if let task = focus.task, !task.isEmpty { items.append(.task(task)) }
+        }
+        items += blocks(at: ["after_task"])
+        if let audio = vm.audioStep, audio.code != nil || audio.available == false { items.append(.audio(audio)) }
+        if let text = vm.textStep, text.code != nil { items.append(.text(text)) }
+        items += blocks(at: ["after_audio"])
+        items.append(.note)
+        return items
+    }
+
+    @ViewBuilder
+    private var morningContent: some View {
+        ForEach(Array(morningItems.enumerated()), id: \.element.id) { index, item in
+            morningItemView(item)
+                .staggerIn(index: index + 1)        // 0 — заголовок дня
+        }
+    }
+
+    @ViewBuilder
+    private func morningItemView(_ item: MorningItem) -> some View {
+        switch item {
+        case .block(let step):
+            blockCard(step)
+
+        case .intent(let step):
+            ContentCard(label: L10n("today.intent").text,
+                        title: nil,
+                        text: step.question,
+                        accent: t.dustyBlue,
+                        icon: "sparkle")
+
+        case .focus(let focus):
             // Фокус дня — единственное, ради чего открыт экран, поэтому он один
             // крупнее остальных блоков (см. design-критику: раньше всё было одного веса).
             ContentCard(label: L10n("today.focus").text,
@@ -291,41 +384,68 @@ struct TodayView: View {
                         icon: "target",
                         emphasized: true)
                 .scrollAnchor("focus", space: Self.scrollSpace)
-                .staggerIn(index: 2)
 
-            if let task = focus.task {
-                // Список и задание — служебный текст, не чтение: системный шрифт сканируется
-                // быстрее серифа, который остаём только за фокусом (см. design-критику).
-                ContentCard(label: L10n("today.task").text,
-                            title: nil,
-                            text: task.text,
-                            subtasks: task.subtasks,
-                            accent: t.sage,
-                            icon: "checkmark.square",
-                            textStyle: .system)
-                    .scrollAnchor("task", space: Self.scrollSpace)
-                    .staggerIn(index: 3)
+        case .task(let task):
+            taskCard(task)
+                .scrollAnchor("task", space: Self.scrollSpace)
+
+        case .audio(let audio):
+            if let code = audio.code, let eid = vm.eid {
+                AudioCard(eid: eid, code: code, title: audio.title)
+                    .scrollAnchor("audio", space: Self.scrollSpace)
+            } else if audio.available == false {
+                // записи ещё нет: честно говорим об этом, день идёт дальше
+                ContentCard(label: L10n("today.audio").text,
+                            title: audio.title,
+                            text: L10n("today.audio.pending").text,
+                            accent: t.dustyBlue,
+                            icon: "headphones")
+                    .scrollAnchor("audio", space: Self.scrollSpace)
             }
-        }
 
-        if let audio = vm.audioStep, let code = audio.code, let eid = vm.eid {
-            AudioCard(eid: eid, code: code, title: audio.title)
-                .scrollAnchor("audio", space: Self.scrollSpace)
-                .staggerIn(index: 4)
-        }
+        case .text(let text):
+            if let code = text.code, let eid = vm.eid {
+                TextCard(eid: eid, code: code, title: text.title,
+                         part: text.part, partsTotal: text.partsTotal,
+                         continues: text.continues, previousPart: text.previousPart)
+                    .scrollAnchor("text", space: Self.scrollSpace)
+            }
 
-        if let text = vm.textStep, let code = text.code, let eid = vm.eid {
-            TextCard(eid: eid, code: code, title: text.title)
-                .scrollAnchor("text", space: Self.scrollSpace)
-                .staggerIn(index: 4)
+        case .note:
+            noteRow
+                .scrollAnchor("note", space: Self.scrollSpace)
         }
-
-        noteRow
-            .scrollAnchor("note", space: Self.scrollSpace)
-            .staggerIn(index: 5)
     }
 
-    /// Вечер: закрыть день — статус задания, квиз, три рефлексии — открываются в шите `DayFlowView`,
+    /// Задание: v2 — два шага, v1 — текст + подзадачи. Список и задание — служебный текст,
+    /// не чтение: системный шрифт сканируется быстрее серифа (см. design-критику).
+    @ViewBuilder
+    private func taskCard(_ task: DayTask) -> some View {
+        if !task.steps.isEmpty {
+            TaskStepsCard(steps: task.steps)
+        } else {
+            ContentCard(label: L10n("today.task").text,
+                        title: nil,
+                        text: task.text,
+                        subtasks: task.subtasks,
+                        accent: t.sage,
+                        icon: "checkmark.square",
+                        textStyle: .system)
+        }
+    }
+
+    /// Авторский блок v2 («Что будет на этой неделе», «После аудио — для себя»…).
+    private func blockCard(_ step: DayStep) -> some View {
+        ContentCard(label: step.title ?? L10n("today.block").text,
+                    title: nil,
+                    text: step.body,
+                    accent: t.dustyBlue,
+                    icon: "text.quote",
+                    textStyle: .system)
+    }
+
+    /// Вечер: закрыть день — статус задания, квиз, рефлексия (v1 — три вопроса, v2 — два) —
+    /// открываются в шите `DayFlowView`,
     /// здесь только входное состояние + напоминание о задании.
     private var eveningPrompt: some View {
         VStack(alignment: .leading, spacing: t.spacing.l) {
@@ -347,14 +467,8 @@ struct TodayView: View {
                 }
             }
 
-            if let focus = vm.focusStep, let task = focus.task {
-                ContentCard(label: L10n("today.task").text,
-                            title: nil,
-                            text: task.text,
-                            subtasks: task.subtasks,
-                            accent: t.sage,
-                            icon: "checkmark.square",
-                            textStyle: .system)
+            if let focus = vm.focusStep, let task = focus.task, !task.isEmpty {
+                taskCard(task)
                     .scrollAnchor("task", space: Self.scrollSpace)
             }
 
