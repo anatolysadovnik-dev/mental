@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     everyday_openai_model: str = "gpt-4o-mini"
     everyday_anthropic_model: str = "claude-3-5-haiku-20241022"
     # аналитика — более сильная модель (инсайты/итоги модуля)
-    analytics_openai_model: str = "gpt-5.1"
+    analytics_openai_model: str = "gpt-6.2-sol"
     analytics_anthropic_model: str = "claude-sonnet-4-20250514"
     whisper_model: str = "whisper-1"                   # распознавание аудио
     llm_timeout: float = 30.0
