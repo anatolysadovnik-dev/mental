@@ -7,3 +7,4 @@
 ## 21-дневная программа «Зеркало» — REVIEW
 
 - [VERGE_RIGHT_21_Pilot_REVIEW_V2.md](VERGE_RIGHT_21_Pilot_REVIEW_V2.md) — авторский материал на ревью; не RELEASE и не рабочий контент.
+- [VERGE_RIGHT_21_Pilot_REVIEW_V3.md](VERGE_RIGHT_21_Pilot_REVIEW_V3.md) — отдельная редакция по замечаниям PR #102 (25.12.2026), кандидат на повторное ревью; предыдущий авторский файл сохранён без изменений. Не RELEASE и не рабочий контент.
